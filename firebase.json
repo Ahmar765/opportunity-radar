@@ -1,0 +1,32 @@
+{
+  "hosting": [
+    {
+      "target": "verifier",
+      "public": "deployment/public",
+      "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+      "rewrites": [
+        {
+          "source": "**",
+          "run": {
+            "serviceId": "spreadsheet-verifier",
+            "region": "us-central1"
+          }
+        }
+      ]
+    },
+    {
+      "target": "signal",
+      "public": "deployment/public",
+      "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+      "rewrites": [
+        {
+          "source": "**",
+          "run": {
+            "serviceId": "signal-desk",
+            "region": "us-central1"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+# Prepare the verifier package first: python deployment/railway/prepare_verifier.py
+# Supply a password and Reacher secret through the environment before starting.
+services:
+  verifier:
+    build: ../railway/stage/verifier
+    ports:
+      - "127.0.0.1:8770:8770"
+    environment:
+      PORT: "8770"
+      VERIFIER_DATA_DIR: /data
+      VERIFIER_WEB_PASSWORD: ${VERIFIER_WEB_PASSWORD:?Set VERIFIER_WEB_PASSWORD}
+      REACHER_URL: http://reacher:8080
+      REACHER_SECRET: ${REACHER_SECRET:?Set REACHER_SECRET}
+      REACHER_TIMEOUT: "35"
+      BRAVE_SEARCH_API_KEY: ${BRAVE_SEARCH_API_KEY:-}
+    volumes:
+      - verifier-data:/data
+    depends_on:
+      - reacher
+    init: true
+    shm_size: 256mb
+    restart: unless-stopped
+  reacher:
+    build:
+      context: ../../integrations/reacher
+      dockerfile: backend/Dockerfile
+    environment:
+      RCH__HTTP_HOST: 0.0.0.0
+      RCH__HTTP_PORT: "8080"
+      RCH__HEADER_SECRET: ${REACHER_SECRET:?Set REACHER_SECRET}
+      RCH__SMTP_TIMEOUT: "25"
+      RCH__WORKER__ENABLE: "false"
+      RCH__HELLO_NAME: ${REACHER_HELLO_NAME:-localhost}
+      RCH__FROM_EMAIL: ${REACHER_FROM_EMAIL:-hello@localhost}
+    expose:
+      - "8080"
+    init: true
+    restart: unless-stopped
+volumes:
+  verifier-data:

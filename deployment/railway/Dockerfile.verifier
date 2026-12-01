@@ -1,0 +1,16 @@
+FROM python:3.12-slim-bookworm
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PORT=8770 \
+    VERIFIER_DATA_DIR=/data
+WORKDIR /app
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 libstdc++6 ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY source/ ./source/
+COPY verifier_server.py ./verifier_server.py
+RUN pip install --no-cache-dir --no-compile --progress-bar off -r source/requirements-radar.txt
+RUN python -m playwright install --with-deps chromium
+ENV VERIFIER_PUBLIC_ACCESS=true
+EXPOSE 8770
+CMD ["python", "verifier_server.py"]

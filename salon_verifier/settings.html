@@ -1,0 +1,34 @@
+<section class="panel settings-panel" aria-labelledby="search-settings-heading">
+  <h2 id="search-settings-heading">Tavily search</h2>
+  <p>Save one API key for everyone using this installation. Searches run on the server, and your saved key stays hidden.</p>
+  <p id="search-key-status" role="status">Loading search settings...</p>
+  <form id="search-key-form">
+    <label for="tavily-key">Tavily API key</label>
+    <div class="settings-key-row"><input id="tavily-key" name="api_key" type="password" required maxlength="512" autocomplete="off" spellcheck="false" aria-describedby="tavily-key-help"><button id="toggle-tavily-key" type="button" aria-controls="tavily-key" aria-pressed="false">Show key</button></div>
+    <p id="tavily-key-help" class="muted">Paste a new key to save or replace it. The saved key is never filled into this field. <a href="https://app.tavily.com" target="_blank" rel="noopener noreferrer">Get a Tavily API key</a>.</p>
+    <div id="settings-owner-field" hidden><label for="settings-owner-password">Website owner password</label><input id="settings-owner-password" type="password" autocomplete="current-password" aria-describedby="owner-password-help"><p id="owner-password-help" class="muted">Use the existing website password to change the shared key. Visitors can search without it.</p></div>
+    <div class="controls"><button class="primary" id="save-tavily-key" type="submit">Save and check key</button><button id="reset-tavily-key" type="button" disabled>Use server defaults</button></div>
+    <p id="settings-message" class="notice" role="status" aria-live="polite"></p>
+  </form>
+  <p class="muted">Saving enables LinkedIn search for new Radar scans. If Tavily credits run out, searches use the independent collection.</p>
+</section>
+<section class="panel settings-panel" aria-labelledby="usage-heading">
+  <h2 id="usage-heading">Tavily usage</h2>
+  <p id="tavily-usage-state" role="status">Loading Tavily usage...</p>
+  <div id="tavily-usage-details" hidden>
+    <p class="settings-remaining"><strong id="tavily-remaining">—</strong> <span>included credits remaining</span></p>
+    <progress id="tavily-credit-progress" max="100" value="0" aria-label="Included plan credits used" hidden></progress>
+    <p id="tavily-basic-searches"></p>
+    <dl class="settings-usage-grid">
+      <div><dt>API key used / limit</dt><dd id="tavily-key-budget">—</dd></div>
+      <div><dt>Account plan used / limit</dt><dd id="tavily-plan-budget">—</dd></div>
+      <div><dt>Pay-as-you-go used / limit</dt><dd id="tavily-paygo-budget">—</dd></div>
+    </dl>
+    <p id="tavily-usage-updated" class="muted"></p>
+  </div>
+  <button id="refresh-tavily-usage" type="button">Refresh usage</button>
+  <p class="muted">Usage comes from Tavily and refreshes every 60 seconds while this page is open. This app uses basic searches; each costs one credit. Other Tavily operations can cost more. Checking usage does not run a search. <a href="https://docs.tavily.com/documentation/api-reference/endpoint/usage" target="_blank" rel="noopener noreferrer">Tavily usage documentation</a>.</p>
+</section>
+<style>
+.settings-panel{max-width:760px;font-size:1rem;line-height:1.6}.settings-panel label{display:block;font-weight:600;margin:16px 0 8px}.settings-panel .muted,.settings-panel .notice{font-size:.875rem}.settings-panel a{color:#12543f}.settings-panel input{min-width:0;width:100%;padding:12px;border:1px solid #bccdc5;border-radius:8px;background:white;color:#142523;font-size:1rem}.settings-panel button{font-size:.875rem;min-height:44px}.settings-panel input:focus-visible,.settings-panel button:focus-visible{outline:3px solid #146c52;outline-offset:3px}.settings-key-row{display:flex;gap:8px}.settings-key-row button{flex:none}.settings-panel [hidden]{display:none}.settings-remaining{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px}.settings-remaining strong{font-size:2rem;line-height:1.2}.settings-usage-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.settings-usage-grid dt{font-size:.875rem;color:#526b63}.settings-usage-grid dd{margin:8px 0 0;font-weight:600;overflow-wrap:anywhere}.settings-panel .controls{align-items:stretch}@media(max-width:600px){.settings-usage-grid{grid-template-columns:1fr}.settings-key-row{flex-wrap:wrap}.settings-key-row input{flex-basis:100%}}
+</style>

@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Spreadsheet Verifier</title>
+  <style>
+    :root{font-family:Inter,Segoe UI,Arial,sans-serif;color:#142523;background:#f5f7f3}
+    *{box-sizing:border-box}body{margin:0}button,input,select{font:inherit}
+    .app-nav{display:flex;flex-wrap:wrap;gap:4px 16px;padding:8px max(24px,calc((100vw - 1200px)/2));background:white;border-bottom:1px solid #dce5df}.app-nav a{padding:12px 4px;color:#36574e;text-decoration:none;font-size:14px;border-bottom:3px solid transparent}.app-nav a[aria-current]{color:#124d3b;border-bottom-color:#146c52;font-weight:700}.app-nav a:focus-visible,.skip-link:focus-visible{outline:3px solid #146c52;outline-offset:3px}.skip-link{position:absolute;top:-80px;left:16px;background:white;padding:12px;z-index:10}.skip-link:focus{top:8px}.page-next{font-size:14px;line-height:1.6}.page-next a{color:#12543f}#page-notice:empty{display:none}
+    header{background:#163b35;color:white;padding:24px max(24px,calc((100vw - 1200px)/2))}
+    header h1{font-size:27px;margin:0 0 5px;font-weight:700;letter-spacing:-.03em}
+    header p{margin:0;color:#cce1da;font-size:14px}
+    main{max-width:1200px;margin:24px auto;padding:0 24px 50px}
+    .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+    .card,.panel{background:white;border:1px solid #dce5df;border-radius:12px;box-shadow:0 2px 10px #173b3510}
+    .card{padding:18px}.card .label{color:#5c706b;font-size:12px;text-transform:uppercase;letter-spacing:.08em}
+    .card strong{display:block;font-size:28px;margin-top:8px;letter-spacing:-.04em}
+    .panel{margin-top:16px;padding:20px}.panel h2{font-size:18px;margin:0 0 7px}.muted{color:#60716e;font-size:13px;line-height:1.5}
+    .controls{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:17px}
+    button,.upload{border-radius:8px;padding:10px 14px;cursor:pointer;border:1px solid #bccdc5;background:white;color:#173c35;font-weight:600;font-size:13px}
+    button.primary{background:#146c52;border-color:#146c52;color:white}button:hover,.upload:hover{filter:brightness(.96)}button:disabled{opacity:.5;cursor:default}
+    .upload input{display:none}.check{display:flex;gap:7px;align-items:center;font-size:13px;color:#334d46}
+    .notice{margin-top:12px;font-size:13px;min-height:18px;color:#526b63}
+    .progress{height:7px;background:#e6eee8;border-radius:8px;overflow:hidden;margin-top:10px}.progress span{display:block;height:100%;background:#20a978;width:0;transition:width .3s}
+    .toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:15px 0}
+    .toolbar input,.toolbar select{background:white;border:1px solid #cbd9d0;border-radius:8px;padding:10px 11px;color:#173c35}
+    .toolbar input{min-width:240px;flex:1}.toolbar .right{margin-left:auto}
+    .list{display:grid;gap:8px}.row{border:1px solid #dce5df;border-radius:9px;background:white;overflow:hidden}
+    .row summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:12px;padding:14px 16px}.row summary::-webkit-details-marker{display:none}
+    .name{font-weight:650;flex:1}.place{color:#657c73;font-size:13px;min-width:160px}.badges{display:flex;gap:5px;flex-wrap:wrap}
+    .badge{font-size:11px;border-radius:20px;padding:4px 8px;background:#edf2ef;color:#465d54;white-space:nowrap}
+    .badge.issue{background:#fff1e7;color:#965322}.badge.good{background:#e3f4e9;color:#18633e}
+    .details{border-top:1px solid #e3eae4;padding:8px 16px 14px;overflow:auto}
+    table{border-collapse:collapse;width:100%;font-size:12px}th{text-align:left;color:#62756d;font-weight:600;border-bottom:1px solid #dce5df;padding:10px 7px}td{padding:9px 7px;border-bottom:1px solid #edf0ec;vertical-align:top;max-width:290px;overflow-wrap:anywhere}
+    td a{color:#146c52}.correction{color:#146c52;font-weight:650;min-width:160px}.pager{display:flex;gap:10px;align-items:center;justify-content:flex-end;margin:14px 0}
+    .empty{padding:24px;text-align:center;color:#647870;border:1px dashed #cbd9d0;border-radius:9px}
+    .source-controls{display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-top:15px}.source-controls label{display:grid;gap:5px;font-size:12px;color:#5c706b}
+    .source-controls select,.source-controls input{border:1px solid #cbd9d0;border-radius:8px;padding:10px;background:white;color:#173c35;max-width:290px}
+    .source-controls #source-file{min-width:290px}.source-controls #header-row{width:90px}
+    .mapping{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}.mapping-row{min-width:0}.mapping-row label{display:block;font-size:13px;margin-bottom:5px;overflow-wrap:anywhere}.mapping-actions{display:flex;gap:8px;align-items:center}.mapping select{min-width:0;flex:1;width:100%;padding:8px;border:1px solid #cbd9d0;border-radius:7px}.delete-column{color:#8c2929;border-color:#d9bcbc;padding:8px 12px}.deleted-columns{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.deleted-column{display:inline-flex;gap:8px;align-items:center;background:#f1f4f2;border:1px solid #dce5df;border-radius:8px;padding:6px 8px;font-size:12px}.deleted-column button{padding:5px 8px}button:focus-visible,select:focus-visible{outline:3px solid #20a978;outline-offset:2px}
+    details.config{margin-top:15px}.config summary{cursor:pointer;font-weight:600;font-size:13px}
+    .quality-scores{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:16px 0}.quality-score{padding:16px;background:#f5f8f5;border:1px solid #dce5df;border-radius:9px}.quality-score span{font-size:13px;color:#526b63}.quality-score strong{display:block;font-size:32px;margin:7px 0;letter-spacing:-.03em}.quality-score small{display:block;font-size:12px;color:#526b63;line-height:1.5}.quality-score.after{background:#edf8f1}.quality-table{overflow:auto}.quality-table th,.quality-table td{font-size:13px;white-space:nowrap}.quality-impact{display:flex;gap:12px 24px;flex-wrap:wrap;margin:16px 0;font-size:13px;line-height:1.6}.quality-impact strong{display:block;font-size:21px;color:#173c35}.quality-preview{padding:12px;background:#f5f8f5;border-left:3px solid #146c52;font-size:13px;line-height:1.6}.quality-method{margin-top:14px;font-size:13px;line-height:1.6}.quality-method summary{cursor:pointer;font-weight:600}.quality-method p{color:#526b63}.quality-scores progress{width:100%;height:6px;accent-color:#146c52}
+    @media(max-width:800px){.grid{grid-template-columns:repeat(2,1fr)}.row summary{flex-wrap:wrap}.place{min-width:0}.badges{width:100%}.toolbar .right{margin-left:0}}
+    @media(max-width:700px){.mapping{grid-template-columns:1fr}}
+    @media(max-width:520px){.quality-scores{grid-template-columns:1fr}.quality-score strong{font-size:28px}}
+  </style>
+  <link rel="stylesheet" href="/radar.css">
+  <script src="/radar.js" defer></script>
+</head>
+<body>
+  <header><h1>Spreadsheet Verifier</h1><p id="source-description">Loading spreadsheet…</p></header>
+  <main>
+    <section class="panel" aria-label="Spreadsheet source">
+      <h2>Choose a spreadsheet</h2>
+      <div class="muted">Select a CSV or Excel workbook in this folder, or upload one. For Excel, choose a worksheet. Header row 0 detects names automatically; -1 means the sheet has no header row.</div>
+      <div class="source-controls">
+        <label>File<select id="source-file"></select></label>
+        <label>Worksheet<select id="source-sheet"></select></label>
+        <label>Header row<input id="header-row" type="number" min="-1" value="0"></label>
+        <button id="use-source" class="primary">Use this sheet</button>
+        <label class="upload">Upload CSV / Excel<input id="upload-source" type="file" accept=".csv,.xlsx,.xlsm"></label>
+      </div>
+      <div id="source-notice" class="notice" role="status"></div>
+      <details class="config">
+        <summary>Map column meanings</summary>
+        <div class="muted" style="margin-top:8px">Change a column's role or delete it from this sheet's checks and downloads. Deleted columns can be restored; your uploaded file is kept intact.</div>
+        <div id="mapping" class="mapping"></div>
+        <button id="save-mapping">Save column roles</button>
+        <div id="deleted-columns" class="deleted-columns" aria-label="Deleted columns"></div>
+        <button id="restore-columns" hidden>Restore all deleted columns</button>
+      </details>
+    </section>
+    <section class="grid" aria-label="Verification summary">
+      <div class="card"><span class="label">Source rows</span><strong id="total">—</strong></div>
+      <div class="card"><span class="label">Rows checked</span><strong id="reviewed">—</strong></div>
+      <div class="card"><span class="label">Missing fields</span><strong id="matches">—</strong></div>
+      <div class="card"><span class="label">Automated flags</span><strong id="issues">—</strong></div>
+    </section>
+    <section class="panel" aria-labelledby="quality-heading">
+      <h2 id="quality-heading">CSV quality: before and after</h2>
+      <p class="muted">An explainable quality index for the active mapped columns. Compare completeness, format checks, and source evidence with the data in your updated download.</p>
+      <div id="quality-status" class="muted" role="status">Loading quality scores...</div>
+      <div id="quality-scores" class="quality-scores"></div>
+      <div id="quality-metrics" class="quality-table"></div>
+      <div id="quality-impact" class="quality-impact"></div>
+      <div id="quality-preview" class="quality-preview" hidden></div>
+      <details class="quality-method"><summary>How the score works</summary><p>Completeness carries 50% of the score, valid formats and cross-field consistency 30%, and source evidence 20%. Components with no applicable checks are omitted and the remaining weights are normalized. Internal and unmapped columns are excluded. Missing values reduce completeness; format validity tests populated fields with supported rules.</p><p>The before score uses the original upload and starts with zero evidence coverage. The after score uses completed checks and automatic blank fills. Suggested corrections remain beside the original values and appear only in the separate preview. Evidence means a reference match, website mention, structured match, reachable website, or website-backed fill; it does not guarantee accuracy or freshness. A score can rise through evidence checks even when no values change.</p><p id="quality-coverage"></p></details>
+    </section>
+    <section class="panel" aria-label="Run verification">
+      <h2>Run verification</h2>
+      <div class="muted">Checks every column for missing or invalid values. Website checking visits each supplied company website and up to three relevant pages, then fills blanks and shows a correction beside an existing value when the website supplies one clear alternative. Unfound values remain blank in the updated download. Internal calling notes require your own call records for confirmation.</div>
+      <div class="controls">
+        <label class="upload">Upload reference CSV<input id="reference" type="file" accept=".csv,text/csv"></label>
+        <label class="check"><input id="online" type="checkbox" checked> Check websites, fill blanks, and suggest corrections</label>
+        <label class="check"><input id="include-radar" type="checkbox" checked> Include opportunity radar and email verification</label>
+        <button id="run" class="primary">Run available checks</button>
+        <button id="stop-scan" disabled>Stop scan</button>
+        <button id="resume-scan" disabled>Resume scan</button>
+        <button id="export">Download results CSV</button>
+        <button id="export-updated" disabled>Download updated data CSV</button>
+      </div>
+      <div class="muted" style="margin-top:10px">Updated data keeps your original values, fills clear missing details, and adds a Website correction column beside each field with a mismatch. Corrections include website evidence; ambiguous or unfound alternatives stay blank.</div>
+      <div id="reference-note" class="muted" style="margin-top:10px">Reference CSV: not loaded.</div>
+      <div class="progress" aria-label="Run progress"><span id="bar"></span></div>
+      <div id="notice" class="notice" role="status"></div>
+    </section>
+    <section class="panel">
+      <h2>Review profiles</h2>
+      <div class="muted">A format check or website mention does not prove that a business detail is current. Open a profile to see each field's status and evidence. <span id="findings-count"></span></div>
+      <div class="toolbar">
+        <input id="search" type="search" placeholder="Search company or location" aria-label="Search company or location">
+        <select id="status" aria-label="Filter by status">
+          <option value="">All profiles</option><option value="public_conflict">Public source conflicts</option><option value="reference_conflict">Reference conflicts</option>
+          <option value="website_corrected">Website corrections</option><option value="invalid">Invalid values</option><option value="missing">Missing values</option>
+          <option value="needs_review">Needs review</option><option value="reference_match">Reference matches</option><option value="public_mention">Public mentions</option><option value="structured_match">Structured matches</option>
+        </select>
+      </div>
+      <div id="rows" class="list"></div>
+      <div class="pager"><button id="prev">Previous</button><span id="page-label" class="muted"></span><button id="next">Next</button></div>
+    </section>
+  </main>
+  <script>
+    const $=id=>document.getElementById(id);
+    let page=1,totalPages=1,timer,files=[],selectedSheet='',mappingSignature='',profileSignature='',profileRequest=0;
+    const escapeHTML=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const roles=[['internal','Unmapped / internal'],['date','Entry date'],['companyname','Company name'],['companywebsite','Company website'],['companyemail','Company email'],['companyemaildomain','Email domain'],['companyphone','Company phone'],['companyaddress','Company address'],['companycountry','Country'],['city','City'],['state','State'],['zipcode','ZIP code'],['industry','Industry'],['ownername','Owner name'],['owneremail','Owner email'],['ownerphone','Owner phone'],['linkedincompany','Company LinkedIn'],['linkedinowner','Owner LinkedIn'],['painareas','Claims / pain areas']];
+    const issue=new Set(['invalid','conflict','reference_conflict','public conflict','missing','needs_review','website_corrected']);
+    const good=new Set(['reference_match','public_mention','structured_match','reachable','website_filled']);
+    function badge(status,count){return `<span class="badge ${issue.has(status)?'issue':good.has(status)?'good':''}">${escapeHTML(status.replaceAll('_',' '))}${count?' '+count:''}</span>`}
+    async function getJSON(url,options){const response=await fetch(url,options);const data=await response.json();if(!response.ok)throw Error(data.error||`HTTP ${response.status}`);return data}
+    function renderSheets(){
+      const file=files.find(item=>item.token===$('source-file').value);
+      $('source-sheet').innerHTML=(file?.sheets||[]).map(name=>`<option value="${escapeHTML(name)}">${escapeHTML(name)}</option>`).join('');
+      if((file?.sheets||[]).includes(selectedSheet))$('source-sheet').value=selectedSheet;
+      $('source-sheet').disabled=(file?.sheets||[]).length<=1;
+    }
+    async function loadFiles(){
+      if(!$('source-file'))return;
+      const data=await getJSON('/api/files');files=data.files;selectedSheet=data.sheet;
+      $('source-file').innerHTML=files.map(file=>`<option value="${escapeHTML(file.token)}">${escapeHTML(file.name)}${file.error?' (unreadable)':''}</option>`).join('');
+      $('source-file').value=data.selected;$('header-row').value=data.header_row;
+      renderSheets();$('source-notice').textContent=`Detected header row: ${data.detected_header_row}. ${files.length} file${files.length===1?'':'s'} available.`;
+    }
+    function renderMapping(columns,deleted=[],running=false){
+      if(!$('mapping'))return;
+      const signature=JSON.stringify({columns,deleted,running});if(signature===mappingSignature)return;mappingSignature=signature;
+      $('mapping').innerHTML=columns.length?columns.map((col,index)=>`<div class="mapping-row"><label for="column-role-${index}">${escapeHTML(col.name)}</label><div class="mapping-actions"><select id="column-role-${index}" data-field="${escapeHTML(col.name)}"${running?' disabled':''}>${roles.map(([value,label])=>`<option value="${value}"${value===col.role?' selected':''}>${escapeHTML(label)}</option>`).join('')}</select><button type="button" class="delete-column" data-delete-column="${escapeHTML(col.name)}" aria-label="Delete column ${escapeHTML(col.name)}"${running?' disabled':''}>Delete</button></div></div>`).join(''):'<div class="muted">No columns to check. Restore a deleted column or upload a spreadsheet.</div>';
+      $('deleted-columns').innerHTML=deleted.map(name=>`<span class="deleted-column"><span>${escapeHTML(name)}</span><button type="button" data-restore-column="${escapeHTML(name)}" aria-label="Restore column ${escapeHTML(name)}"${running?' disabled':''}>Restore</button></span>`).join('');
+      $('restore-columns').hidden=!deleted.length;$('restore-columns').disabled=running;
+      $('save-mapping').disabled=running||!columns.length;
+    }
+    async function updateColumns(action,column){
+      const draft=new Map([...$('mapping').querySelectorAll('select')].map(select=>[select.dataset.field,select.value]));
+      for(const button of document.querySelectorAll('#mapping button,#deleted-columns button,#restore-columns'))button.disabled=true;
+      $('source-notice').textContent=action==='delete'?`Deleting ${column}...`:'Restoring columns...';
+      try{
+        await getJSON('/api/columns',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,column})});
+        mappingSignature='';page=1;await Promise.all([summary(),rows()]);
+        for(const select of $('mapping').querySelectorAll('select'))if(draft.has(select.dataset.field))select.value=draft.get(select.dataset.field);
+        $('source-notice').textContent=action==='delete'?`${column} deleted from checks and downloads. Restore it below if needed. Run checks again to update the results.`:'Columns restored. Run checks again if the results are stale.';
+        const target=action==='restore'?[...$('mapping').querySelectorAll('select')].find(select=>select.dataset.field===column):$('mapping').querySelector('select');
+        (target||$('deleted-columns').querySelector('button')||$('restore-columns')).focus({preventScroll:true});
+      }catch(error){mappingSignature='';await summary().catch(()=>{});$('source-notice').textContent=error.message}
+    }
+    function renderQuality(quality){
+      if(!quality||!$('quality-scores'))return;
+      const before=quality.before,after=quality.after,changes=quality.changes;
+      const number=value=>value==null?'—':Number(value).toLocaleString(undefined,{maximumFractionDigits:1});
+      const score=value=>value==null?'—':number(value)+' / 100';
+      const states={empty:'Choose a spreadsheet with active columns to see its baseline.',not_run:'Before score is ready. Run checks to see the after score.',running:'Checks are running. The after score will appear when the run finishes.',error:'The run did not finish. Run checks again to get a complete comparison.',stale:'The source, reference, or column settings changed. Run checks again to compare the current data.',complete:'Completed comparison for the current spreadsheet and column settings.'};
+      $('quality-status').textContent=before.scored_columns?states[quality.state]:'Map at least one column meaning to calculate a quality score.';
+      const gain=quality.gain==null?'—':(quality.gain>0?'+':'')+number(quality.gain);
+      $('quality-scores').innerHTML=[['Before run',before.score,'Original uploaded values',''],['After run',after?.score,after?'Updated download, including automatic fills':'Available after a completed run','after'],['Score change',null,quality.gain==null?'Compare after running checks':'Points on the 0–100 quality index','']].map(([label,value,note,style],index)=>`<div class="quality-score ${style}"><span>${label}</span><strong>${index===2?gain:score(value)}</strong>${index!==2&&value!=null?`<progress max="100" value="${value}" aria-label="${label} quality score"></progress>`:''}<small>${note}</small></div>`).join('');
+      const metric=entry=>entry?.percent==null?'Not applicable':`${number(entry.percent)}% <span class="muted">(${number(entry.passed)} / ${number(entry.total)})</span>`;
+      $('quality-metrics').innerHTML=`<table><caption class="muted" style="text-align:left">Passing fields / applicable fields</caption><thead><tr><th>Component</th><th>Weight</th><th>Before</th><th>After</th></tr></thead><tbody>${[['completeness','Complete fields'],['validity','Valid formats / consistency'],['evidence','Source evidence coverage']].map(([key,label])=>`<tr><td>${label}</td><td>${quality.weights[key]}%</td><td>${metric(before.metrics[key])}</td><td>${after?metric(after.metrics[key]):'Awaiting completed run'}</td></tr>`).join('')}</tbody></table>`;
+      $('quality-impact').innerHTML=changes?[[changes.filled_fields,'Blank fields filled automatically'],[changes.suggested_corrections,'Corrections suggested for review'],[changes.source_supported_fields,'Fields supported by source checks'],[changes.rows_updated,'Rows with automatic fills'],[changes.rows_with_fills_or_suggestions,`Rows with fills or suggestions (${number(changes.affected_rows_percent)}%)`],[changes.fields_to_review,'Fields still needing review']].map(([count,label])=>`<div><strong>${number(count)}</strong>${label}</div>`).join(''):'';
+      $('quality-preview').hidden=!changes?.suggested_corrections;
+      $('quality-preview').textContent=changes?.suggested_corrections?`If all ${number(changes.suggested_corrections)} suggested corrections are accepted: ${score(quality.with_suggestions.score)}. Preview only; the updated CSV keeps the original nonblank values and shows corrections beside them.`:'';
+      $('quality-coverage').textContent=`Coverage: ${number(before.scored_columns)} mapped columns, ${number(before.scored_cells)} fields across this file. ${number(before.unscored_columns)} internal or unmapped columns excluded. Deleted columns are excluded from the entire comparison.`;
+    }
+    async function summary(){
+      const data=await getJSON('/api/summary');const c=data.counts;
+      if($('total')){$('total').textContent=data.rows.toLocaleString();$('reviewed').textContent=data.reviewed.toLocaleString();
+      $('matches').textContent=(c.missing||0).toLocaleString();
+      $('issues').textContent=((c.invalid||0)+(c.conflict||0)+(c.reference_conflict||0)+(c.needs_review||0)+(c.website_corrected||0)).toLocaleString();}
+      $('source-description').textContent=`${data.source_name} · ${data.sheet_name} · ${data.rows.toLocaleString()} rows · ${data.fields} columns`;
+      renderMapping(data.columns,data.deleted_columns||[],data.job.state==='running');
+      renderQuality(data.quality);
+      if($('run')){
+      $('reference-note').textContent=data.reference_loaded?'Independent reference CSV loaded. Run checks to compare.':'Reference CSV: not loaded. Public checks use the company websites in this file.';
+      $('findings-count').textContent=`${data.public_findings} field findings have linked public evidence so far.`;
+      const job=data.job;$('run').disabled=job.state==='running'||!data.fields||!data.rows;
+      $('export').disabled=!data.fields;
+      $('export-updated').disabled=!data.data_ready;
+      $('stop-scan').disabled=job.state!=='running'||job.stop_requested;
+      $('stop-scan').textContent=job.stop_requested?'Stopping…':'Stop scan';
+      $('resume-scan').disabled=job.state==='running'||!data.scan?.resumable;
+      $('bar').style.width=(job.total?Math.round(job.done/job.total*100):0)+'%';
+      $('notice').textContent=job.state==='running'?(job.phase==='websites'?`Checking public websites: ${job.websites_done.toLocaleString()} of ${job.websites_total.toLocaleString()}`:`Running: ${job.done.toLocaleString()} of ${job.total.toLocaleString()} profiles checked`):job.state==='error'?`Error: ${job.error}`:data.stale?'Source or reference changed since the last run. Run checks again to refresh results.':data.meta.completed_at?`Last completed: ${data.meta.completed_at} · ${data.meta.online==='True'?'public website checks included':'internal and reference checks'}`:'No verification run yet.';
+      if(job.stop_requested)$('notice').textContent='Stopping after in-flight requests are saved. Completed checks will be retained.';
+      else if(job.state==='paused'||(job.state==='idle'&&data.scan?.resumable))$('notice').textContent='Scan paused. Resume continues pending work using saved checkpoints.';
+      else if(job.state==='running'&&job.phase?.startsWith('radar')&&data.data_ready)$('notice').textContent+=' Website results are ready to download while email and radar checks continue.';
+      }
+      clearTimeout(timer);timer=setTimeout(async()=>{try{await summary();await rows()}catch(e){$('page-notice').textContent=e.message}},data.job.state==='running'?1800:8000);
+    }
+    async function rows(){
+      if(!$('rows'))return;
+      const requestId=++profileRequest;
+      const query=new URLSearchParams({page,size:25,status:$('status').value,q:$('search').value});
+      const data=await getJSON('/api/rows?'+query);
+      if(requestId!==profileRequest)return;
+      totalPages=Math.max(1,Math.ceil(data.total/25));
+      $('page-label').textContent=`Page ${page} of ${totalPages} · ${data.total.toLocaleString()} profiles`;
+      $('prev').disabled=page<=1;$('next').disabled=page>=totalPages;
+      // Polling should refresh evidence without interrupting an open profile.
+      const nextSignature=JSON.stringify(data.rows);
+      if(profileSignature===nextSignature)return;
+      const expanded=new Set([...$('rows').querySelectorAll('details.row[open]')].map(row=>row.dataset.profile));
+      const horizontalScroll=new Map([...$('rows').querySelectorAll('details.row')].map(row=>[row.dataset.profile,row.querySelector('.details')?.scrollLeft||0]));
+      $('rows').innerHTML=data.rows.length?data.rows.map(row=>{
+        const counts={};for(const check of row.checks)counts[check.status]=(counts[check.status]||0)+1;
+        const publicConflicts=row.checks.filter(c=>c.public_finding?.verdict?.startsWith('conflict')).length;
+        const badges=(publicConflicts?badge('public conflict',publicConflicts):'')+Object.entries(counts).filter(([s])=>issue.has(s)||good.has(s)).map(([s,n])=>badge(s,n)).join('');
+        const details=row.checks.length?`<table><thead><tr><th>Field</th><th>Original value</th><th>Website correction</th><th>Status</th><th>Reason</th><th>Evidence</th><th>Public source finding</th></tr></thead><tbody>${row.checks.map(check=>{const finding=check.public_finding;const findingHTML=finding?`<b>${escapeHTML(finding.verdict.replaceAll('_',' '))}</b>: ${escapeHTML(finding.observed)}<br>${escapeHTML(finding.note)}<br>${finding.sources.map((url,i)=>`<a href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer">Source ${i+1}</a>`).join(' · ')}`:'';return `<tr><td>${escapeHTML(check.field)}</td><td>${escapeHTML(check.original_value??check.value)}</td><td class="correction">${escapeHTML(check.corrected_value||(check.status==='website_filled'?check.value:''))}</td><td>${badge(check.status)}</td><td>${escapeHTML(check.reason)}</td><td>${check.evidence&&/^https?:\/\//.test(check.evidence)?`<a href="${escapeHTML(check.evidence)}" target="_blank" rel="noopener noreferrer">Open source</a>`:escapeHTML(check.evidence)}</td><td>${findingHTML}</td></tr>`}).join('')}</tbody></table>`:'Run verification to see field checks.';
+        const profile=String(row.id)+':'+String(row.company||'');
+        return `<details class="row" data-profile="${escapeHTML(profile)}"${expanded.has(profile)?' open':''}><summary><span class="name">${escapeHTML(row.company||'(unnamed)')}</span><span class="place">${escapeHTML([row.city,row.state].filter(Boolean).join(', '))}</span><span class="badges">${badges}</span></summary><div class="details">${details}</div></details>`
+      }).join(''):'<div class="empty">No profiles match this filter.</div>';
+      $('rows').querySelectorAll('details.row').forEach(row=>{const details=row.querySelector('.details');if(details)details.scrollLeft=horizontalScroll.get(row.dataset.profile)||0;});
+      profileSignature=nextSignature;
+    }
+    if($('run')){
+    $('run').onclick=async()=>{try{await getJSON('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({online:$('online').checked,radar:$('include-radar').checked})});await summary();window.dispatchEvent(new Event('radar-refresh'))}catch(e){$('notice').textContent=e.message}};
+    for(const [id,action] of [['stop-scan','stop'],['resume-scan','resume']])$(id).onclick=async()=>{try{await getJSON('/api/scan/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});await summary();window.dispatchEvent(new Event('radar-refresh'))}catch(e){$('notice').textContent=e.message}};
+    }
+    if($('source-file')){
+    $('source-file').onchange=()=>{selectedSheet='';renderSheets()};
+    $('use-source').onclick=async()=>{try{await getJSON('/api/select',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({file:$('source-file').value,sheet:$('source-sheet').value,header_row:Number($('header-row').value)})});mappingSignature='';page=1;await Promise.all([loadFiles(),summary(),rows()])}catch(e){$('source-notice').textContent=e.message}};
+    $('upload-source').onchange=async e=>{const file=e.target.files[0];if(!file)return;try{await getJSON('/api/upload',{method:'POST',headers:{'X-Filename':encodeURIComponent(file.name),'Content-Type':'application/octet-stream'},body:file});mappingSignature='';page=1;await Promise.all([loadFiles(),summary(),rows()])}catch(error){$('source-notice').textContent=error.message}};
+    $('save-mapping').onclick=async()=>{try{const mapping={};for(const select of $('mapping').querySelectorAll('select'))mapping[select.dataset.field]=select.value;await getJSON('/api/mapping',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapping})});mappingSignature='';await summary();await rows();$('source-notice').textContent='Column roles saved. Run checks again to use the new mapping.'}catch(error){$('source-notice').textContent=error.message}};
+    $('mapping').onclick=event=>{const button=event.target.closest('button[data-delete-column]');if(button&&!button.disabled)updateColumns('delete',button.dataset.deleteColumn)};
+    $('deleted-columns').onclick=event=>{const button=event.target.closest('button[data-restore-column]');if(button&&!button.disabled)updateColumns('restore',button.dataset.restoreColumn)};
+    $('restore-columns').onclick=()=>updateColumns('restore_all');
+    }
+    if($('run')){
+    $('reference').onchange=async e=>{const file=e.target.files[0];if(!file)return;try{const result=await getJSON('/api/reference',{method:'POST',headers:{'Content-Type':'text/csv'},body:file});$('notice').textContent=`Loaded ${result.loaded.toLocaleString()} reference rows. Run checks to compare.`;await summary()}catch(error){$('notice').textContent=error.message}};
+    $('export').onclick=()=>{location.href='/api/export'};
+    $('export-updated').onclick=()=>{location.href='/api/export-updated'};
+    let debounce;$('search').oninput=()=>{clearTimeout(debounce);debounce=setTimeout(()=>{page=1;rows()},250)};
+    $('status').onchange=()=>{page=1;rows()};$('prev').onclick=()=>{if(page>1){page--;rows()}};$('next').onclick=()=>{if(page<totalPages){page++;rows()}};
+    }
+    Promise.all([loadFiles(),summary(),rows()]).catch(e=>$('page-notice').textContent=e.message);
+  </script>
+</body>
+</html>

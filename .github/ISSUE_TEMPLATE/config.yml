@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Private security report
+    url: mailto:ahmersohail4567@gmail.com
+    about: Send security reports privately; never post credentials in an issue.
