@@ -27,8 +27,10 @@ import urllib.request
 import zipfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 from datetime import datetime
 from html.parser import HTMLParser
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -39,6 +41,7 @@ try:
     from . import radar_service
     from . import scan_control
     from . import search_settings
+    from . import workspaces
 except ImportError:
     from address_reader import addresses
     from source_reader import original_csv_headers, read_table, workbook_sheets
@@ -46,6 +49,7 @@ except ImportError:
     import radar_service
     import scan_control
     import search_settings
+    import workspaces
 
 
 ROOT = Path(__file__).resolve().parent
@@ -54,24 +58,62 @@ STATE_ROOT = DATA_ROOT if os.environ.get("VERIFIER_DATA_DIR") else ROOT
 search_settings.store_path = lambda: STATE_ROOT / 'search_credentials.json'
 UPLOADS = STATE_ROOT / "uploads"
 SELECTION = STATE_ROOT / "selection.json"
+DB = STATE_ROOT / "verifier.sqlite3"
+REFERENCE = STATE_ROOT / "reference.csv"
+PUBLIC_FINDINGS = STATE_ROOT / "public_findings.json"
+
+
+def _ws():
+    return workspaces.active_workspace()
+
+
+def _state_get(ws_attr: str, global_name: str):
+    ws = _ws()
+    return getattr(ws, ws_attr) if ws is not None else globals()[global_name]
+
+
+def _state_set(ws_attr: str, global_name: str, value) -> None:
+    ws = _ws()
+    if ws is not None:
+        setattr(ws, ws_attr, value)
+    else:
+        globals()[global_name] = value
+
+
+def _app_ref():
+    ws = _ws()
+    return ws.proxy() if ws is not None else sys.modules[__name__]
 
 
 def available_files() -> list[Path]:
-    return sorted([path for folder in (DATA_ROOT, UPLOADS) if folder.exists()
+    uploads = _state_get("uploads", "UPLOADS")
+    reference = _state_get("reference", "REFERENCE")
+    folders = (uploads,) if os.environ.get("VERIFIER_DATA_DIR") else (DATA_ROOT, uploads)
+    ref_resolved = reference.resolve()
+    return sorted([path for folder in folders if folder.exists()
                    for path in folder.iterdir() if path.is_file() and not path.name.startswith("~$")
-                   and path.suffix.casefold() in (".csv", ".xlsx", ".xlsm")],
+                   and path.suffix.casefold() in (".csv", ".xlsx", ".xlsm")
+                   and path.resolve() != ref_resolved
+                   and not (folder == DATA_ROOT and path.name.casefold() == "reference.csv")],
                   key=lambda path: path.name.casefold())
 
 
 def file_token(path: Path) -> str:
+    uploads = _state_get("uploads", "UPLOADS")
+    if _ws() is not None:
+        try:
+            return "uploads/" + path.relative_to(uploads).as_posix()
+        except ValueError:
+            pass
     return path.relative_to(DATA_ROOT).as_posix()
 
 
 def load_settings() -> dict:
-    if not SELECTION.exists():
+    selection = _state_get("selection", "SELECTION")
+    if not selection.exists():
         return {}
     try:
-        value = json.loads(SELECTION.read_text(encoding="utf-8"))
+        value = json.loads(selection.read_text(encoding="utf-8"))
         return value if isinstance(value, dict) else {}
     except (OSError, json.JSONDecodeError):
         return {}
@@ -85,7 +127,7 @@ def choose_source() -> Path:
     if configured:
         return Path(configured).expanduser().resolve()
     candidates = available_files()
-    selected = SETTINGS.get("file", "")
+    selected = _state_get("settings", "SETTINGS").get("file", "")
     for path in candidates:
         if file_token(path) == selected:
             return path
@@ -102,9 +144,6 @@ HEADER_ROW = int(SETTINGS.get("header_row", 0) or 0)
 FIELD_OVERRIDES = SETTINGS.get("mapping", {}) if isinstance(SETTINGS.get("mapping"), dict) else {}
 EXCLUDED_COLUMNS = {name for name in SETTINGS.get("excluded_columns", []) if isinstance(name, str)} if isinstance(SETTINGS.get("excluded_columns", []), list) else set()
 TABLE_CACHE: tuple | None = None
-DB = STATE_ROOT / "verifier.sqlite3"
-REFERENCE = STATE_ROOT / "reference.csv"
-PUBLIC_FINDINGS = STATE_ROOT / "public_findings.json"
 OLD_SOURCE_HASH = "d945ce368a820453225f03a4b3578accc50bfc7ad455e540cdea96375ccbdff5"
 CHECK_VERSION = "website-corrections-v4.2-radar"
 ALIASES = {
@@ -148,8 +187,9 @@ def norm(value: str) -> str:
 
 
 def field_kind(field: str) -> str:
-    if field in FIELD_OVERRIDES:
-        return FIELD_OVERRIDES[field]
+    overrides = _state_get("field_overrides", "FIELD_OVERRIDES")
+    if field in overrides:
+        return overrides[field]
     clean = re.sub(r"\s+\(\d+\)$", "", field.strip())
     return ALIASES.get(norm(clean), "internal")
 
@@ -162,26 +202,31 @@ def row_value(row: dict, kind: str) -> str:
 
 
 def source_table() -> tuple[str, list[str], list[dict], int]:
-    global TABLE_CACHE
-    if not SOURCE.exists():
+    source = _state_get("source", "SOURCE")
+    if not source.exists():
         return "", [], [], 0
-    stamp = (str(SOURCE), SOURCE.stat().st_mtime_ns, SOURCE.stat().st_size, SELECTED_SHEET, HEADER_ROW)
-    if TABLE_CACHE is None or TABLE_CACHE[0] != stamp:
-        TABLE_CACHE = (stamp, read_table(SOURCE, SELECTED_SHEET, HEADER_ROW))
-    return TABLE_CACHE[1]
+    selected_sheet = _state_get("selected_sheet", "SELECTED_SHEET")
+    header_row = _state_get("header_row", "HEADER_ROW")
+    table_cache = _state_get("table_cache", "TABLE_CACHE")
+    stamp = (str(source), source.stat().st_mtime_ns, source.stat().st_size, selected_sheet, header_row)
+    if table_cache is None or table_cache[0] != stamp:
+        table_cache = (stamp, read_table(source, selected_sheet, header_row))
+        _state_set("table_cache", "TABLE_CACHE", table_cache)
+    return table_cache[1]
 
 
 def current_table() -> tuple[str, list[str], list[dict], int]:
-    global TABLE_CACHE
     sheet, fields, rows, header = source_table()
-    if not EXCLUDED_COLUMNS or not fields:
+    excluded_columns = _state_get("excluded_columns", "EXCLUDED_COLUMNS")
+    if not excluded_columns or not fields:
         return sheet, fields, rows, header
-    excluded = tuple(sorted(EXCLUDED_COLUMNS))
-    if len(TABLE_CACHE) > 2 and TABLE_CACHE[2] == excluded:
-        return TABLE_CACHE[3]
-    active = [field for field in fields if field not in EXCLUDED_COLUMNS]
+    excluded = tuple(sorted(excluded_columns))
+    table_cache = _state_get("table_cache", "TABLE_CACHE")
+    if len(table_cache) > 2 and table_cache[2] == excluded:
+        return table_cache[3]
+    active = [field for field in fields if field not in excluded_columns]
     view = sheet, active, [{field: row.get(field, "") for field in active} for row in rows], header
-    TABLE_CACHE = TABLE_CACHE[0], TABLE_CACHE[1], excluded, view
+    _state_set("table_cache", "TABLE_CACHE", (table_cache[0], table_cache[1], excluded, view))
     return view
 
 
@@ -189,67 +234,91 @@ FIELDS = current_table()[1]
 
 
 def source_fingerprint() -> str:
-    if not SOURCE.exists():
+    source = _state_get("source", "SOURCE")
+    if not source.exists():
         return ""
-    digest = hashlib.sha256(SOURCE.read_bytes())
-    settings = {"sheet": SELECTED_SHEET, "header_row": HEADER_ROW,
-                "mapping": FIELD_OVERRIDES, "checks": CHECK_VERSION}
-    if EXCLUDED_COLUMNS:
-        settings["excluded_columns"] = sorted(EXCLUDED_COLUMNS)
+    digest = hashlib.sha256(source.read_bytes())
+    excluded_columns = _state_get("excluded_columns", "EXCLUDED_COLUMNS")
+    settings = {"sheet": _state_get("selected_sheet", "SELECTED_SHEET"),
+                "header_row": _state_get("header_row", "HEADER_ROW"),
+                "mapping": _state_get("field_overrides", "FIELD_OVERRIDES"),
+                "checks": CHECK_VERSION}
+    if excluded_columns:
+        settings["excluded_columns"] = sorted(excluded_columns)
     digest.update(json.dumps(settings, sort_keys=True).encode())
     return digest.hexdigest()
 
 
 def refresh_source() -> None:
-    global SOURCE, FIELDS, TABLE_CACHE
     current = choose_source()
+    job_lock = _state_get("job_lock", "JOB_LOCK")
+    job = _state_get("job", "JOB")
     if not current.exists():
+        with job_lock:
+            if job["state"] == "running":
+                return
+            if not _state_get("source", "SOURCE").exists():
+                _state_set("source", "SOURCE", current)
+                _state_set("table_cache", "TABLE_CACHE", None)
+                _state_set("fields", "FIELDS", [])
         return
-    with JOB_LOCK:
-        if JOB["state"] == "running":
+    with job_lock:
+        if job["state"] == "running":
             return
-        if current != SOURCE:
-            SOURCE, TABLE_CACHE = current, None
-        FIELDS = current_table()[1]
+        if current != _state_get("source", "SOURCE"):
+            _state_set("source", "SOURCE", current)
+            _state_set("table_cache", "TABLE_CACHE", None)
+        _state_set("fields", "FIELDS", current_table()[1])
 
 
 def select_source(path: Path, sheet: str | None = None, header_row: int = 0) -> None:
-    global SOURCE, SELECTED_SHEET, HEADER_ROW, FIELD_OVERRIDES, TABLE_CACHE, FIELDS, EXCLUDED_COLUMNS
     chosen_sheet, headers, _, _ = read_table(path, sheet, header_row)
-    SOURCE = path
-    SELECTED_SHEET = chosen_sheet if path.suffix.casefold() != ".csv" else None
-    HEADER_ROW = header_row
-    key = json.dumps([file_token(path), SELECTED_SHEET, header_row])
-    views = SETTINGS.get("column_views", {})
+    selected_sheet = chosen_sheet if path.suffix.casefold() != ".csv" else None
+    settings = _state_get("settings", "SETTINGS")
+    selection = _state_get("selection", "SELECTION")
+    key = json.dumps([file_token(path), selected_sheet, header_row])
+    views = settings.get("column_views", {})
     excluded = views.get(key, []) if isinstance(views, dict) else []
-    EXCLUDED_COLUMNS = {field for field in excluded if field in headers} if isinstance(excluded, list) else set()
-    FIELD_OVERRIDES = {}
-    TABLE_CACHE = None
-    FIELDS = [field for field in headers if field not in EXCLUDED_COLUMNS]
-    SETTINGS.update({"file": file_token(path), "sheet": SELECTED_SHEET,
-                     "header_row": HEADER_ROW, "mapping": FIELD_OVERRIDES,
-                     "excluded_columns": [field for field in headers if field in EXCLUDED_COLUMNS]})
-    SELECTION.write_text(json.dumps(SETTINGS, indent=2), encoding="utf-8")
+    excluded_columns = {field for field in excluded if field in headers} if isinstance(excluded, list) else set()
+    field_overrides = {}
+    fields = [field for field in headers if field not in excluded_columns]
+    _state_set("source", "SOURCE", path)
+    _state_set("selected_sheet", "SELECTED_SHEET", selected_sheet)
+    _state_set("header_row", "HEADER_ROW", header_row)
+    _state_set("excluded_columns", "EXCLUDED_COLUMNS", excluded_columns)
+    _state_set("field_overrides", "FIELD_OVERRIDES", field_overrides)
+    _state_set("table_cache", "TABLE_CACHE", None)
+    _state_set("fields", "FIELDS", fields)
+    settings.update({"file": file_token(path), "sheet": selected_sheet,
+                     "header_row": header_row, "mapping": field_overrides,
+                     "excluded_columns": [field for field in headers if field in excluded_columns]})
+    selection.parent.mkdir(parents=True, exist_ok=True)
+    selection.write_text(json.dumps(settings, indent=2), encoding="utf-8")
 
 
 def set_mapping(mapping: dict[str, str]) -> None:
-    global FIELD_OVERRIDES
+    fields = _state_get("fields", "FIELDS")
+    excluded_columns = _state_get("excluded_columns", "EXCLUDED_COLUMNS")
+    field_overrides = _state_get("field_overrides", "FIELD_OVERRIDES")
+    settings = _state_get("settings", "SETTINGS")
+    selection = _state_get("selection", "SELECTION")
     allowed = set(ALIASES.values()) | {"internal"}
-    if not isinstance(mapping, dict) or any(field not in FIELDS or role not in allowed for field, role in mapping.items()):
+    if not isinstance(mapping, dict) or any(field not in fields or role not in allowed for field, role in mapping.items()):
         raise ValueError("Mapping contains an unknown column or role")
-    FIELD_OVERRIDES = {field: role for field, role in FIELD_OVERRIDES.items() if field in EXCLUDED_COLUMNS} | mapping
-    SETTINGS["mapping"] = FIELD_OVERRIDES
-    SELECTION.write_text(json.dumps(SETTINGS, indent=2), encoding="utf-8")
+    updated = {field: role for field, role in field_overrides.items() if field in excluded_columns} | mapping
+    _state_set("field_overrides", "FIELD_OVERRIDES", updated)
+    settings["mapping"] = updated
+    selection.parent.mkdir(parents=True, exist_ok=True)
+    selection.write_text(json.dumps(settings, indent=2), encoding="utf-8")
 
 
 def change_columns(action: str, column: str | None = None) -> None:
-    global EXCLUDED_COLUMNS, FIELDS
     fields = source_table()[1]
     if action not in ("delete", "restore", "restore_all"):
         raise ValueError("Choose delete, restore, or restore_all")
     if action != "restore_all" and (not isinstance(column, str) or column not in fields):
         raise ValueError("Choose a column from the selected sheet")
-    excluded = set(EXCLUDED_COLUMNS)
+    excluded = set(_state_get("excluded_columns", "EXCLUDED_COLUMNS"))
     if action == "delete":
         excluded.add(column)
     elif action == "restore":
@@ -257,18 +326,22 @@ def change_columns(action: str, column: str | None = None) -> None:
     else:
         excluded.clear()
     ordered = [field for field in fields if field in excluded]
-    settings = dict(SETTINGS)
+    settings = dict(_state_get("settings", "SETTINGS"))
     views = dict(settings.get("column_views") or {})
-    views[json.dumps([file_token(SOURCE), SELECTED_SHEET, HEADER_ROW])] = ordered
+    views[json.dumps([file_token(_state_get("source", "SOURCE")),
+                      _state_get("selected_sheet", "SELECTED_SHEET"),
+                      _state_get("header_row", "HEADER_ROW")])] = ordered
     settings.update({"excluded_columns": ordered, "column_views": views})
-    SELECTION.parent.mkdir(parents=True, exist_ok=True)
-    pending = SELECTION.with_name(SELECTION.name + ".tmp")
+    selection = _state_get("selection", "SELECTION")
+    selection.parent.mkdir(parents=True, exist_ok=True)
+    pending = selection.with_name(selection.name + ".tmp")
     pending.write_text(json.dumps(settings, indent=2), encoding="utf-8")
-    os.replace(pending, SELECTION)
-    SETTINGS.clear()
-    SETTINGS.update(settings)
-    EXCLUDED_COLUMNS = excluded
-    FIELDS = current_table()[1]
+    os.replace(pending, selection)
+    current_settings = _state_get("settings", "SETTINGS")
+    current_settings.clear()
+    current_settings.update(settings)
+    _state_set("excluded_columns", "EXCLUDED_COLUMNS", excluded)
+    _state_set("fields", "FIELDS", current_table()[1])
 
 
 def domain(value: str) -> str:
@@ -352,9 +425,10 @@ def read_source() -> list[dict]:
 
 
 def read_reference() -> dict[tuple[str, str, str], list[dict]]:
-    if not REFERENCE.exists():
+    reference = _state_get("reference", "REFERENCE")
+    if not reference.exists():
         return {}
-    with REFERENCE.open("r", encoding="utf-8-sig", newline="") as handle:
+    with reference.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
         rows = list(reader)
     result: dict[tuple[str, str, str], list[dict]] = {}
@@ -366,9 +440,11 @@ def read_reference() -> dict[tuple[str, str, str], list[dict]]:
 
 
 def read_public_findings() -> dict[tuple[int, str], dict]:
-    if not SOURCE.exists() or not PUBLIC_FINDINGS.exists() or hashlib.sha256(SOURCE.read_bytes()).hexdigest() != OLD_SOURCE_HASH:
+    source = _state_get("source", "SOURCE")
+    public_findings = _state_get("public_findings", "PUBLIC_FINDINGS")
+    if not source.exists() or not public_findings.exists() or hashlib.sha256(source.read_bytes()).hexdigest() != OLD_SOURCE_HASH:
         return {}
-    findings = json.loads(PUBLIC_FINDINGS.read_text(encoding="utf-8"))
+    findings = json.loads(public_findings.read_text(encoding="utf-8"))
     return {(int(item["row_id"]), item["field"]): item for item in findings}
 
 
@@ -951,11 +1027,13 @@ DB_SCHEMA_LOCK = threading.Lock()
 
 
 def connect() -> sqlite3.Connection:
-    DB.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(DB, timeout=30)
+    db = _state_get("db", "DB")
+    schema_lock = _state_get("db_schema_lock", "DB_SCHEMA_LOCK")
+    db.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(db, timeout=30)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA journal_mode=WAL")
-    with DB_SCHEMA_LOCK:
+    with schema_lock:
         connection.execute("CREATE TABLE IF NOT EXISTS checks (row_id INTEGER, field TEXT, value TEXT, status TEXT, reason TEXT, evidence TEXT, corrected_value TEXT NOT NULL DEFAULT '', PRIMARY KEY (row_id, field))")
         if "corrected_value" not in {column[1] for column in connection.execute("PRAGMA table_info(checks)")}:
             connection.execute("ALTER TABLE checks ADD COLUMN corrected_value TEXT NOT NULL DEFAULT ''")
@@ -969,22 +1047,25 @@ JOB_LOCK = threading.RLock()
 STOP_EVENT = threading.Event()
 QUALITY_CACHE = {}
 QUALITY_LOCK = threading.Lock()
+WORKSPACE_MANAGER = workspaces.WorkspaceManager(sys.modules[__name__])
 
 
 def quality_summary(rows, source_hash, reference_hash, meta, job, stale, connection, counts):
-    with QUALITY_LOCK:
+    with _state_get("quality_lock", "QUALITY_LOCK"):
         return _quality_summary(rows, source_hash, reference_hash, meta, job, stale, connection, counts)
 
 
 def _quality_summary(rows, source_hash, reference_hash, meta, job, stale, connection, counts):
+    quality_cache = _state_get("quality_cache", "QUALITY_CACHE")
+    fields = _state_get("fields", "FIELDS")
     baseline_key = (source_hash, quality_scoring.VERSION)
-    if QUALITY_CACHE.get("baseline_key") != baseline_key:
-        QUALITY_CACHE.clear()
-        roles = {field: field_kind(field) for field in FIELDS}
-        QUALITY_CACHE.update(baseline_key=baseline_key, roles=roles,
-                             before=quality_scoring.snapshot(rows, FIELDS, roles, missing, format_result))
-    before = QUALITY_CACHE["before"]
-    if not rows or not FIELDS:
+    if quality_cache.get("baseline_key") != baseline_key:
+        quality_cache.clear()
+        roles = {field: field_kind(field) for field in fields}
+        quality_cache.update(baseline_key=baseline_key, roles=roles,
+                             before=quality_scoring.snapshot(rows, fields, roles, missing, format_result))
+    before = quality_cache["before"]
+    if not rows or not fields:
         state = "empty"
     elif job["state"] == "running" and not job.get("phase", "").startswith("radar"):
         state = "running"
@@ -992,7 +1073,7 @@ def _quality_summary(rows, source_hash, reference_hash, meta, job, stale, connec
         state = "error"
     elif stale:
         state = "stale"
-    elif meta.get("verification_state", "complete") != "complete" or not meta.get("completed_at") or sum(counts.values()) != len(rows) * len(FIELDS):
+    elif meta.get("verification_state", "complete") != "complete" or not meta.get("completed_at") or sum(counts.values()) != len(rows) * len(fields):
         state = "not_run"
     else:
         state = "complete"
@@ -1001,18 +1082,18 @@ def _quality_summary(rows, source_hash, reference_hash, meta, job, stale, connec
               "completed_at": meta.get("completed_at") if state == "complete" else None}
     if state == "complete":
         key = (source_hash, reference_hash, meta.get("completed_at"), quality_scoring.VERSION)
-        if QUALITY_CACHE.get("comparison_key") != key:
+        if quality_cache.get("comparison_key") != key:
             checks = [dict(check) for check in connection.execute(
                 "SELECT row_id, field, value, status, reason, evidence, corrected_value FROM checks")]
-            QUALITY_CACHE.update(comparison_key=key, comparison=quality_scoring.comparison(
-                rows, FIELDS, QUALITY_CACHE["roles"], missing, format_result, checks, before))
-        report.update(QUALITY_CACHE["comparison"])
+            quality_cache.update(comparison_key=key, comparison=quality_scoring.comparison(
+                rows, fields, quality_cache["roles"], missing, format_result, checks, before))
+        report.update(quality_cache["comparison"])
     return report
 
 
 def set_job(**values):
-    with JOB_LOCK:
-        JOB.update(values)
+    with _state_get("job_lock", "JOB_LOCK"):
+        _state_get("job", "JOB").update(values)
 
 
 def verify_row(row_id: int, row: dict, refs: dict, website: dict | None):
@@ -1020,7 +1101,7 @@ def verify_row(row_id: int, row: dict, refs: dict, website: dict | None):
     matches = refs.get(key, []) if all(key) else []
     fills = website_fills(row, website) if website else {}
     results = []
-    for field in FIELDS:
+    for field in _state_get("fields", "FIELDS"):
         value = row.get(field, "")
         kind = field_kind(field)
         if missing(value) and kind in fills:
@@ -1119,23 +1200,30 @@ def repeated_phone_updates(rows: list[dict], checks: list[dict], row_sites: dict
 def run_verification(online: bool, radar: bool = False, resume: bool = False):
     checkpoint = None
     connection = None
+    app_ref = _app_ref()
+    job_lock = _state_get("job_lock", "JOB_LOCK")
+    job = _state_get("job", "JOB")
+    stop_event = _state_get("stop_event", "STOP_EVENT")
+    quality_lock = _state_get("quality_lock", "QUALITY_LOCK")
+    quality_cache = _state_get("quality_cache", "QUALITY_CACHE")
+    reference = _state_get("reference", "REFERENCE")
     try:
-        with JOB_LOCK:
-            if JOB["state"] != "running":
-                STOP_EVENT.clear()
+        with job_lock:
+            if job["state"] != "running":
+                stop_event.clear()
         options = {"online": online, "radar": radar}
         run_source_hash = source_fingerprint()
-        run_reference_hash = scan_control.reference_hash(sys.modules[__name__])
-        checkpoint = scan_control.Checkpoint(sys.modules[__name__], "verification",
+        run_reference_hash = scan_control.reference_hash(app_ref)
+        checkpoint = scan_control.Checkpoint(app_ref, "verification",
             [run_source_hash, run_reference_hash, options], options, resume)
         connection = connect()
         connection.execute("INSERT OR REPLACE INTO meta VALUES ('verification_state','running')")
         connection.commit()
         connection.close()
         connection = None
-        with QUALITY_LOCK:
-            QUALITY_CACHE.pop("comparison_key", None)
-            QUALITY_CACHE.pop("comparison", None)
+        with quality_lock:
+            quality_cache.pop("comparison_key", None)
+            quality_cache.pop("comparison", None)
         rows = read_source()
         refs = read_reference()
         row_sites = {}
@@ -1198,9 +1286,9 @@ def run_verification(online: bool, radar: bool = False, resume: bool = False):
                 connection.commit()
                 batch.clear()
                 set_job(done=index)
-        if source_fingerprint() != run_source_hash or scan_control.reference_hash(sys.modules[__name__]) != run_reference_hash:
+        if source_fingerprint() != run_source_hash or scan_control.reference_hash(app_ref) != run_reference_hash:
             raise ValueError("Source or reference changed during verification; start a fresh scan")
-        phone_fields = [field for field in FIELDS if field_kind(field) == "companyphone"]
+        phone_fields = [field for field in _state_get("fields", "FIELDS") if field_kind(field) == "companyphone"]
         if phone_fields:
             placeholders = ",".join("?" for _ in phone_fields)
             phone_checks = [dict(check) for check in connection.execute(
@@ -1208,7 +1296,7 @@ def run_verification(online: bool, radar: bool = False, resume: bool = False):
             connection.executemany("UPDATE checks SET value=?, status=?, reason=?, evidence=?, corrected_value=? WHERE row_id=? AND field=?",
                                    repeated_phone_updates(rows, phone_checks, row_sites))
         source_hash = source_fingerprint()
-        reference_hash = hashlib.sha256(REFERENCE.read_bytes()).hexdigest() if REFERENCE.exists() else ""
+        reference_hash = hashlib.sha256(reference.read_bytes()).hexdigest() if reference.exists() else ""
         connection.executemany("INSERT OR REPLACE INTO meta VALUES (?,?)", [
             ("source_hash", source_hash), ("reference_hash", reference_hash),
             ("completed_at", datetime.now().isoformat(timespec="seconds")),
@@ -1221,7 +1309,7 @@ def run_verification(online: bool, radar: bool = False, resume: bool = False):
         connection = None
         checkpoint.state("complete", "profiles")
         if radar:
-            radar_service.run(sys.modules[__name__], row_sites=row_sites, website_cache=cache)
+            radar_service.run(app_ref, row_sites=row_sites, website_cache=cache)
         else:
             set_job(state="complete")
     except scan_control.Paused:
@@ -1240,6 +1328,49 @@ def run_verification(online: bool, radar: bool = False, resume: bool = False):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _bind_workspace(self):
+        self._pending_session_cookie = None
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path in ("/settings.js", "/ui.js", "/ui.css", "/radar.js", "/radar.css", "/health",
+                           "/api/radar/mailbox/claim", "/api/radar/mailbox/device/work", "/api/radar/mailbox/device/result"):
+            return None
+        token = ""
+        try:
+            cookie = SimpleCookie()
+            cookie.load(self.headers.get("Cookie", ""))
+            if workspaces.COOKIE_NAME in cookie:
+                token = cookie[workspaces.COOKIE_NAME].value
+        except (KeyError, ValueError, CookieError):
+            token = ""
+        if token:
+            ws = WORKSPACE_MANAGER.resolve_token(STATE_ROOT, token)
+            if ws is not None:
+                return ws
+        is_browser = (
+            parsed.path in ("/", "/sources", "/verification", "/quality", "/radar", "/settings")
+            or self.headers.get("X-Verifier-UI") == "1"
+            or bool(self.headers.get("Sec-Fetch-Site"))
+            or bool(self.headers.get("Origin"))
+            or bool(self.headers.get("Referer"))
+            or "text/html" in self.headers.get("Accept", "")
+        )
+        if token or is_browser:
+            ws, new_token = WORKSPACE_MANAGER.create_workspace(STATE_ROOT)
+            secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
+            self._pending_session_cookie = (
+                f"{workspaces.COOKIE_NAME}={new_token}; HttpOnly; SameSite=Lax; Path=/; "
+                f"Max-Age={workspaces.SESSION_TTL}{secure}"
+            )
+            return ws
+        return None
+
+    def end_headers(self):
+        pending = getattr(self, "_pending_session_cookie", None)
+        if pending:
+            self.send_header("Set-Cookie", pending)
+            self._pending_session_cookie = None
+        super().end_headers()
+
     def reply(self, payload, status=200):
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
@@ -1250,6 +1381,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        ws = self._bind_workspace()
+        with (ws.activate() if ws is not None else nullcontext()):
+            self._do_GET()
+
+    def _do_GET(self):
         refresh_source()
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path in ('/settings.js', '/ui.js', '/ui.css'):
@@ -1261,9 +1397,10 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
-        if search_settings.handle_get(sys.modules[__name__], self, parsed):
+        app_ref = _app_ref()
+        if search_settings.handle_get(app_ref, self, parsed):
             return
-        if radar_service.handle_get(sys.modules[__name__], self, parsed):
+        if radar_service.handle_get(app_ref, self, parsed):
             return
         if parsed.path in ("/", "/sources", "/verification", "/quality", "/radar", "/settings"):
             try:
@@ -1273,10 +1410,18 @@ class Handler(BaseHTTPRequestHandler):
             data = web_pages.render((ROOT / "index.html").read_text(encoding="utf-8"), parsed.path)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
             return
+        source = _state_get("source", "SOURCE")
+        header_row = _state_get("header_row", "HEADER_ROW")
+        fields = _state_get("fields", "FIELDS")
+        excluded_columns = _state_get("excluded_columns", "EXCLUDED_COLUMNS")
+        job_lock = _state_get("job_lock", "JOB_LOCK")
+        job_dict = _state_get("job", "JOB")
+        reference = _state_get("reference", "REFERENCE")
         if parsed.path == "/api/files":
             files = []
             for path in available_files():
@@ -1285,9 +1430,9 @@ class Handler(BaseHTTPRequestHandler):
                     files.append({"token": file_token(path), "name": path.name, "sheets": sheets})
                 except (OSError, ValueError, KeyError, zipfile.BadZipFile):
                     files.append({"token": file_token(path), "name": path.name, "sheets": [], "error": "Cannot read workbook"})
-            self.reply({"files": files, "selected": file_token(SOURCE) if SOURCE.exists() else "",
-                        "sheet": current_table()[0] if SOURCE.exists() else "", "header_row": HEADER_ROW,
-                        "detected_header_row": current_table()[3] if SOURCE.exists() else 0})
+            self.reply({"files": files, "selected": file_token(source) if source.exists() else "",
+                        "sheet": current_table()[0] if source.exists() else "", "header_row": header_row,
+                        "detected_header_row": current_table()[3] if source.exists() else 0})
             return
         if parsed.path == "/api/summary":
             connection = connect()
@@ -1297,24 +1442,24 @@ class Handler(BaseHTTPRequestHandler):
             website_findings = {(row[0], row[1]) for row in connection.execute(
                 "SELECT row_id, field FROM checks WHERE evidence LIKE 'http://%' OR evidence LIKE 'https://%'")}
             findings = read_public_findings()
-            with JOB_LOCK:
-                job = JOB.copy()
+            with job_lock:
+                job = job_dict.copy()
             source_hash = source_fingerprint()
-            reference_hash = hashlib.sha256(REFERENCE.read_bytes()).hexdigest() if REFERENCE.exists() else ""
+            reference_hash = hashlib.sha256(reference.read_bytes()).hexdigest() if reference.exists() else ""
             stale = bool(meta) and (meta.get("source_hash") != source_hash or meta.get("reference_hash") != reference_hash)
             rows = read_source()
             quality = quality_summary(rows, source_hash, reference_hash, meta, job, stale, connection, counts)
             connection.close()
-            self.reply({"job": job, "rows": len(read_source()), "fields": len(FIELDS), "check_version": CHECK_VERSION,
-                        "source_name": SOURCE.name, "sheet_name": current_table()[0],
-                        "columns": [{"name": field, "role": field_kind(field)} for field in FIELDS],
-                        "deleted_columns": [field for field in source_table()[1] if field in EXCLUDED_COLUMNS],
+            self.reply({"job": job, "rows": len(rows), "fields": len(fields), "check_version": CHECK_VERSION,
+                        "source_name": source.name, "sheet_name": current_table()[0],
+                        "columns": [{"name": field, "role": field_kind(field)} for field in fields],
+                        "deleted_columns": [field for field in source_table()[1] if field in excluded_columns],
                         "capabilities": {"delete_columns": True, "restore_columns": True, "quality_scoring": True, "opportunity_radar": True},
-                        "quality": quality, "scan": scan_control.status(sys.modules[__name__]),
+                        "quality": quality, "scan": scan_control.status(app_ref),
                         "data_ready": (meta.get("verification_state", "complete") == "complete" and bool(meta.get("completed_at"))
-                                       and not stale and sum(counts.values()) == len(rows) * len(FIELDS)),
+                                       and not stale and sum(counts.values()) == len(rows) * len(fields)),
                         "reviewed": 0 if stale else reviewed,
-                        "counts": {} if stale else counts, "reference_loaded": REFERENCE.exists(), "meta": meta,
+                        "counts": {} if stale else counts, "reference_loaded": reference.exists(), "meta": meta,
                         "public_findings": len(set(findings) | (website_findings if not stale else set())), "stale": stale})
             return
         if parsed.path == "/api/rows":
@@ -1323,7 +1468,7 @@ class Handler(BaseHTTPRequestHandler):
             size = min(100, max(1, int(query.get("size", ["25"])[0])))
             status = query.get("status", [""])[0]
             term = query.get("q", [""])[0].casefold().strip()
-            source = read_source()
+            source_rows = read_source()
             findings = read_public_findings()
             connection = connect()
             meta = dict(connection.execute("SELECT key, value FROM meta").fetchall())
@@ -1337,7 +1482,7 @@ class Handler(BaseHTTPRequestHandler):
                 ids = set() if stale else {x[0] for x in connection.execute("SELECT DISTINCT row_id FROM checks WHERE status=?", (status,))}
             else:
                 ids = None
-            filtered = [(i, row) for i, row in enumerate(source, 1) if (ids is None or i in ids)
+            filtered = [(i, row) for i, row in enumerate(source_rows, 1) if (ids is None or i in ids)
                         and (not term or any(term in str(value).casefold() for value in row.values()))]
             selected = filtered[(page - 1) * size:page * size]
             result = []
@@ -1383,18 +1528,19 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         if parsed.path == "/api/export-updated":
-            with JOB_LOCK:
-                job_state = JOB["state"]
+            with job_lock:
+                job_state = job_dict["state"]
+                job_phase = job_dict.get("phase", "")
             connection = connect()
             meta = dict(connection.execute("SELECT key, value FROM meta").fetchall())
-            reference_hash = hashlib.sha256(REFERENCE.read_bytes()).hexdigest() if REFERENCE.exists() else ""
+            reference_hash = hashlib.sha256(reference.read_bytes()).hexdigest() if reference.exists() else ""
             source_rows = read_source()
             check_count = connection.execute("SELECT COUNT(*) FROM checks").fetchone()[0]
             if (meta.get("verification_state", "complete") != "complete"
-                    or (job_state in ("running", "error") and not JOB.get("phase", "").startswith("radar"))
+                    or (job_state in ("running", "error") and not job_phase.startswith("radar"))
                     or meta.get("source_hash") != source_fingerprint()
                     or meta.get("reference_hash") != reference_hash
-                    or check_count != len(source_rows) * len(FIELDS)):
+                    or check_count != len(source_rows) * len(fields)):
                 connection.close()
                 self.reply({"error": "Run checks on the current spreadsheet before downloading updated data"}, 409)
                 return
@@ -1403,13 +1549,13 @@ class Handler(BaseHTTPRequestHandler):
             connection.close()
             output = io.StringIO()
             writer = csv.writer(output)
-            source_headers = original_csv_headers(SOURCE, HEADER_ROW) if SOURCE.suffix.casefold() == ".csv" else list(FIELDS)
-            if SOURCE.suffix.casefold() == ".csv":
-                source_headers = [header for header, field in zip(source_headers, source_table()[1]) if field in FIELDS]
+            source_headers = original_csv_headers(source, header_row) if source.suffix.casefold() == ".csv" else list(fields)
+            if source.suffix.casefold() == ".csv":
+                source_headers = [header for header, field in zip(source_headers, source_table()[1]) if field in fields]
             correction_fields = {check["field"] for check in checks.values() if check["corrected_value"]}
             used_headers = set(source_headers)
             export_headers = []
-            for header, field in zip(source_headers, FIELDS):
+            for header, field in zip(source_headers, fields):
                 export_headers.append(header)
                 if field in correction_fields:
                     base = f"{field} (website correction)"
@@ -1422,14 +1568,14 @@ class Handler(BaseHTTPRequestHandler):
                                              "system_verification_checks", "system_verification_evidence",
                                              "system_verified_at"])
             for row_id, source_row in enumerate(source_rows, 1):
-                row_checks = [checks[(row_id, field)] for field in FIELDS]
+                row_checks = [checks[(row_id, field)] for field in fields]
                 flags = [f"{check['field']}: {check['status']} ({check['reason']})" for check in row_checks
                          if check["status"] in ("missing", "invalid", "conflict", "reference_conflict",
                                                 "needs_review", "fetch_failed", "website_corrected")]
                 check_summary = [f"{check['field']}: {check['status']}" for check in row_checks]
                 evidence = [f"{check['field']}: {check['evidence']}" for check in row_checks if check["evidence"]]
                 values = []
-                for field in FIELDS:
+                for field in fields:
                     check = checks[(row_id, field)]
                     values.append(check["value"] if check["status"] == "website_filled"
                                   else "" if missing(source_row.get(field, "")) else source_row.get(field, ""))
@@ -1439,7 +1585,7 @@ class Handler(BaseHTTPRequestHandler):
                                 + ["Review needed" if flags else "Checked", " | ".join(flags),
                                    " | ".join(check_summary), " | ".join(evidence), meta["completed_at"]])
             data = output.getvalue().encode("utf-8-sig")
-            source_name = re.sub(r"[^A-Za-z0-9._-]+", "_", SOURCE.stem).strip("._") or "spreadsheet"
+            source_name = re.sub(r"[^A-Za-z0-9._-]+", "_", source.stem).strip("._") or "spreadsheet"
             self.send_response(200)
             self.send_header("Content-Type", "text/csv; charset=utf-8")
             self.send_header("Content-Disposition", f'attachment; filename="{source_name}_updated.csv"')
@@ -1450,16 +1596,25 @@ class Handler(BaseHTTPRequestHandler):
         self.reply({"error": "Not found"}, 404)
 
     def do_POST(self):
+        ws = self._bind_workspace()
+        with (ws.activate() if ws is not None else nullcontext()):
+            self._do_POST()
+
+    def _do_POST(self):
         refresh_source()
-        if search_settings.handle_post(sys.modules[__name__], self, self.path):
+        app_ref = _app_ref()
+        if search_settings.handle_post(app_ref, self, self.path):
             return
-        if scan_control.handle_post(sys.modules[__name__], self, self.path):
+        if scan_control.handle_post(app_ref, self, self.path):
             return
-        if radar_service.handle_post(sys.modules[__name__], self, self.path):
+        if radar_service.handle_post(app_ref, self, self.path):
             return
+        job_lock = _state_get("job_lock", "JOB_LOCK")
+        job_dict = _state_get("job", "JOB")
+        stop_event = _state_get("stop_event", "STOP_EVENT")
         if self.path == "/api/columns":
-            with JOB_LOCK:
-                if JOB["state"] == "running":
+            with job_lock:
+                if job_dict["state"] == "running":
                     self.reply({"error": "Wait for the current run to finish before deleting or restoring columns"}, 409)
                     return
                 try:
@@ -1470,14 +1625,16 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(payload, dict):
                         raise ValueError("Column request must be a JSON object")
                     change_columns(payload.get("action"), payload.get("column"))
-                    self.reply({"columns": [{"name": field, "role": field_kind(field)} for field in FIELDS],
-                                "deleted_columns": [field for field in source_table()[1] if field in EXCLUDED_COLUMNS]})
+                    fields = _state_get("fields", "FIELDS")
+                    excluded_columns = _state_get("excluded_columns", "EXCLUDED_COLUMNS")
+                    self.reply({"columns": [{"name": field, "role": field_kind(field)} for field in fields],
+                                "deleted_columns": [field for field in source_table()[1] if field in excluded_columns]})
                 except (ValueError, OSError, json.JSONDecodeError) as exc:
                     self.reply({"error": str(exc)}, 400)
             return
         if self.path == "/api/select":
-            with JOB_LOCK:
-                if JOB["state"] == "running":
+            with job_lock:
+                if job_dict["state"] == "running":
                     self.reply({"error": "Wait for the current run to finish before changing files"}, 409)
                     return
             try:
@@ -1492,14 +1649,14 @@ class Handler(BaseHTTPRequestHandler):
                 if header_row < -1:
                     raise ValueError("Header row must be -1, zero, or a positive row number")
                 select_source(path, choice.get("sheet") or None, header_row)
-                self.reply({"selected": file_token(SOURCE), "sheet": current_table()[0],
-                            "rows": len(read_source()), "fields": FIELDS})
+                self.reply({"selected": file_token(_state_get("source", "SOURCE")), "sheet": current_table()[0],
+                            "rows": len(read_source()), "fields": _state_get("fields", "FIELDS")})
             except (ValueError, OSError, KeyError, zipfile.BadZipFile, json.JSONDecodeError) as exc:
                 self.reply({"error": str(exc)}, 400)
             return
         if self.path == "/api/upload":
-            with JOB_LOCK:
-                if JOB["state"] == "running":
+            with job_lock:
+                if job_dict["state"] == "running":
                     self.reply({"error": "Wait for the current run to finish before uploading"}, 409)
                     return
             filename = Path(urllib.parse.unquote(self.headers.get("X-Filename", ""))).name
@@ -1510,11 +1667,12 @@ class Handler(BaseHTTPRequestHandler):
             if length < 1 or length > 25_000_000:
                 self.reply({"error": "File must be between 1 byte and 25 MB"}, 413)
                 return
-            UPLOADS.mkdir(exist_ok=True)
-            path = UPLOADS / filename
+            uploads = _state_get("uploads", "UPLOADS")
+            uploads.mkdir(parents=True, exist_ok=True)
+            path = uploads / filename
             number = 2
             while path.exists():
-                path = UPLOADS / f"{Path(filename).stem}_{number}{Path(filename).suffix}"
+                path = uploads / f"{Path(filename).stem}_{number}{Path(filename).suffix}"
                 number += 1
             path.write_bytes(self.rfile.read(length))
             try:
@@ -1523,12 +1681,12 @@ class Handler(BaseHTTPRequestHandler):
                 path.unlink(missing_ok=True)
                 self.reply({"error": f"Cannot read spreadsheet: {exc}"}, 400)
                 return
-            self.reply({"selected": file_token(SOURCE), "sheet": current_table()[0],
-                        "rows": len(read_source()), "fields": FIELDS})
+            self.reply({"selected": file_token(_state_get("source", "SOURCE")), "sheet": current_table()[0],
+                        "rows": len(read_source()), "fields": _state_get("fields", "FIELDS")})
             return
         if self.path == "/api/mapping":
-            with JOB_LOCK:
-                if JOB["state"] == "running":
+            with job_lock:
+                if job_dict["state"] == "running":
                     self.reply({"error": "Wait for the current run to finish before changing column roles"}, 409)
                     return
             try:
@@ -1537,19 +1695,22 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Mapping request is too large")
                 payload = json.loads(self.rfile.read(length) or b"{}")
                 set_mapping(payload.get("mapping", {}))
-                self.reply({"mapping": {field: field_kind(field) for field in FIELDS}})
+                fields = _state_get("fields", "FIELDS")
+                self.reply({"mapping": {field: field_kind(field) for field in fields}})
             except (ValueError, json.JSONDecodeError) as exc:
                 self.reply({"error": str(exc)}, 400)
             return
         if self.path == "/api/run":
-            if not SOURCE.exists():
+            source = _state_get("source", "SOURCE")
+            fields = _state_get("fields", "FIELDS")
+            if not source.exists():
                 self.reply({"error": "Choose or upload a spreadsheet first"}, 400)
                 return
-            if not FIELDS:
+            if not fields:
                 self.reply({"error": "Restore at least one column before running checks"}, 400)
                 return
-            with JOB_LOCK:
-                running = JOB["state"] == "running"
+            with job_lock:
+                running = job_dict["state"] == "running"
             if running:
                 self.reply({"error": "A verification run is already active"}, 409)
                 return
@@ -1565,25 +1726,30 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, TypeError) as exc:
                 self.reply({"error": str(exc)}, 400)
                 return
-            if online and not any(field_kind(field) == "companywebsite" for field in FIELDS):
+            if online and not any(field_kind(field) == "companywebsite" for field in fields):
                 self.reply({"error": "Map a website column to Company website before checking public websites"}, 400)
                 return
-            with JOB_LOCK:
-                if JOB["state"] == "running":
+            with job_lock:
+                if job_dict["state"] == "running":
                     self.reply({"error": "A verification run is already active"}, 409)
                     return
                 set_job(state="running", done=0, total=0, phase="starting", error="")
-                STOP_EVENT.clear()
-                JOB["stop_requested"] = False
-            threading.Thread(target=run_verification, args=(online, radar), daemon=True).start()
+                stop_event.clear()
+                job_dict["stop_requested"] = False
+            active_ws = _ws()
+            def _run_job():
+                with (active_ws.activate() if active_ws is not None else nullcontext()):
+                    run_verification(online, radar)
+            threading.Thread(target=_run_job, daemon=True).start()
             self.reply({"started": True, "online": online, "radar": radar})
             return
         if self.path == "/api/reference":
-            if not SOURCE.exists():
+            source = _state_get("source", "SOURCE")
+            if not source.exists():
                 self.reply({"error": "Choose or upload a spreadsheet first"}, 400)
                 return
-            with JOB_LOCK:
-                running = JOB["state"] == "running"
+            with job_lock:
+                running = job_dict["state"] == "running"
             if running:
                 self.reply({"error": "Wait for the current verification run to finish before changing reference data"}, 409)
                 return
@@ -1592,7 +1758,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply({"error": "Reference CSV must be under 10 MB"}, 413)
                 return
             data = self.rfile.read(length)
-            if hashlib.sha256(data).hexdigest() == hashlib.sha256(SOURCE.read_bytes()).hexdigest():
+            if hashlib.sha256(data).hexdigest() == hashlib.sha256(source.read_bytes()).hexdigest():
                 self.reply({"error": "The source CSV cannot verify itself. Upload an independent reference CSV."}, 400)
                 return
             try:
@@ -1611,7 +1777,9 @@ class Handler(BaseHTTPRequestHandler):
             except (UnicodeError, csv.Error, ValueError) as exc:
                 self.reply({"error": str(exc)}, 400)
                 return
-            REFERENCE.write_bytes(data)
+            reference = _state_get("reference", "REFERENCE")
+            reference.parent.mkdir(parents=True, exist_ok=True)
+            reference.write_bytes(data)
             self.reply({"loaded": count, "matched_by": " + ".join(sorted(required))})
             return
         self.reply({"error": "Not found"}, 404)

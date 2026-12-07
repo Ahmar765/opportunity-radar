@@ -1,4 +1,5 @@
 """Per-browser helper pairing and results. Worker credentials never authorize browser APIs."""
+from contextlib import nullcontext
 import hashlib
 import json
 from http.cookies import SimpleCookie, CookieError
@@ -263,49 +264,85 @@ def handle_get(app, handler, parsed):
 def handle_post(app, handler, path):
     if path not in WORKER_PATHS + BROWSER_PATHS:
         return False
-    c = connect(app)
+    c = None
     try:
-        device = None
-        owner = ""
-        if path in BROWSER_PATHS:
-            owner = owner_for(app, handler.headers)
-            if not owner or not browser_request_allowed(handler):
-                handler.reply({"error": "Open the helper controls in this browser first"}, 403)
-                return True
-        elif not path.endswith("/claim"):
-            device = device_for(c, handler.headers)
-            if not device:
-                handler.reply({"error": "This helper is disconnected. Create a new connection code."}, 401)
-                return True
-        length = int(handler.headers.get("Content-Length", "0"))
-        if not 0 <= length <= 200_000:
-            raise ValueError("Mailbox request too large")
-        payload = json.loads(handler.rfile.read(length) or b"{}")
-        if not isinstance(payload, dict):
-            raise ValueError("Expected a JSON object")
-        with app.JOB_LOCK:
-            if path.endswith("/claim"):
-                result = claim(c, payload)
-            elif path.endswith("/pair"):
-                result = pair(c, owner)
-            elif path.endswith("/start"):
-                result = start(app, c, owner)
-            elif path.endswith("/pause"):
-                c.execute("DELETE FROM mailbox_batches WHERE owner=?", (owner,))
-                c.commit()
-                result = {"paused": True}
-            elif path.endswith("/disconnect"):
-                for table in ("mailbox_devices", "mailbox_pairs", "mailbox_batches"):
-                    c.execute(f"DELETE FROM {table} WHERE owner=?", (owner,))
-                c.commit()
-                result = {"disconnected": True}
-            elif path.endswith("/work"):
-                result = work(app, c, device)
-            else:
-                result = submit(app, c, device, payload)
-        handler.reply(result)
+        payload = None
+        if path.endswith("/claim"):
+            length = int(handler.headers.get("Content-Length", "0"))
+            if not 0 <= length <= 200_000:
+                raise ValueError("Mailbox request too large")
+            payload = json.loads(handler.rfile.read(length) or b"{}")
+            if not isinstance(payload, dict):
+                raise ValueError("Expected a JSON object")
+            code = str(payload.get("code", "")).replace("-", "").replace(" ", "").upper()
+            if not hasattr(app, "WORKSPACE_ID") and hasattr(app, "WORKSPACE_MANAGER"):
+                ws_id = app.WORKSPACE_MANAGER.store(app.STATE_ROOT).lookup_pair_route(digest(code))
+                if ws_id:
+                    app = app.WORKSPACE_MANAGER.get_workspace(app.STATE_ROOT, ws_id).proxy()
+        elif path in (PREFIX + "device/work", PREFIX + "device/result"):
+            device_id = handler.headers.get("X-Mailbox-Agent-Secret", "").split(".")[0]
+            if device_id and not hasattr(app, "WORKSPACE_ID") and hasattr(app, "WORKSPACE_MANAGER"):
+                ws_id = app.WORKSPACE_MANAGER.store(app.STATE_ROOT).lookup_device_route(device_id)
+                if ws_id:
+                    app = app.WORKSPACE_MANAGER.get_workspace(app.STATE_ROOT, ws_id).proxy()
+
+        with (app.use_workspace() if hasattr(app, "use_workspace") else nullcontext()):
+            c = connect(app)
+            device = None
+            owner = ""
+            if path in BROWSER_PATHS:
+                owner = owner_for(app, handler.headers)
+                if not owner or not browser_request_allowed(handler):
+                    handler.reply({"error": "Open the helper controls in this browser first"}, 403)
+                    return True
+            elif not path.endswith("/claim"):
+                device = device_for(c, handler.headers)
+                if not device:
+                    handler.reply({"error": "This helper is disconnected. Create a new connection code."}, 401)
+                    return True
+            if payload is None:
+                length = int(handler.headers.get("Content-Length", "0"))
+                if not 0 <= length <= 200_000:
+                    raise ValueError("Mailbox request too large")
+                payload = json.loads(handler.rfile.read(length) or b"{}")
+                if not isinstance(payload, dict):
+                    raise ValueError("Expected a JSON object")
+            with app.JOB_LOCK:
+                if path.endswith("/claim"):
+                    result = claim(c, payload)
+                    if hasattr(app, "WORKSPACE_ID") and hasattr(app, "WORKSPACE_MANAGER"):
+                        store = app.WORKSPACE_MANAGER.store(app.BASE_STATE_ROOT)
+                        code = str(payload.get("code", "")).replace("-", "").replace(" ", "").upper()
+                        store.delete_pair_route(digest(code))
+                        store.register_device_route(result["device_id"], app.WORKSPACE_ID, time.time() + 30 * 86400)
+                elif path.endswith("/pair"):
+                    result = pair(c, owner)
+                    if hasattr(app, "WORKSPACE_ID") and hasattr(app, "WORKSPACE_MANAGER"):
+                        code = result["code"].replace("-", "")
+                        app.WORKSPACE_MANAGER.store(app.BASE_STATE_ROOT).register_pair_route(
+                            digest(code), app.WORKSPACE_ID, time.time() + result["expires_in"]
+                        )
+                elif path.endswith("/start"):
+                    result = start(app, c, owner)
+                elif path.endswith("/pause"):
+                    c.execute("DELETE FROM mailbox_batches WHERE owner=?", (owner,))
+                    c.commit()
+                    result = {"paused": True}
+                elif path.endswith("/disconnect"):
+                    for table in ("mailbox_devices", "mailbox_pairs", "mailbox_batches"):
+                        c.execute(f"DELETE FROM {table} WHERE owner=?", (owner,))
+                    c.commit()
+                    if hasattr(app, "WORKSPACE_ID") and hasattr(app, "WORKSPACE_MANAGER"):
+                        app.WORKSPACE_MANAGER.store(app.BASE_STATE_ROOT).clear_routes_for_workspace(app.WORKSPACE_ID)
+                    result = {"disconnected": True}
+                elif path.endswith("/work"):
+                    result = work(app, c, device)
+                else:
+                    result = submit(app, c, device, payload)
+            handler.reply(result)
     except (ValueError, TypeError) as exc:
         handler.reply({"error": str(exc)}, 400)
     finally:
-        c.close()
+        if c is not None:
+            c.close()
     return True

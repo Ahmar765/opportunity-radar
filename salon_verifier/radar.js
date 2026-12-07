@@ -21,7 +21,7 @@
       <div class="radar-actions"><button id="mailbox-pair" type="button">Connect my computer</button><button id="mailbox-start" type="button" disabled>Check emails on my computer</button><button id="mailbox-pause" type="button" disabled>Pause computer checks</button><button id="mailbox-disconnect" type="button" disabled>Disconnect my computer</button></div>
       <div id="mailbox-code-panel" hidden><label for="mailbox-code">Connection code (valid for five minutes)</label><input id="mailbox-code" readonly autocomplete="off" spellcheck="false"><p>Enter this code only in your own helper. It connects a computer to this browser.</p></div>
       <p id="mailbox-status" role="status">Loading your computer connection...</p><p id="mailbox-notice" role="status"></p>
-      <p class="muted">Each browser has its own helper connection and email results. Spreadsheet selection and Radar scans are shared on this platform. Mac and Linux users need Python and their own compatible Reacher binary.</p>
+      <p class="muted">Each browser has its own workspace for spreadsheets, verification checks, Radar scans, and helper results. Mac and Linux users need Python and their own compatible Reacher binary.</p>
     </details>
     <h3 style="font-size:14px">Where the opportunities are</h3>
     <p class="muted">Each percentage uses assessed businesses only. Unknown and not-found results are shown separately and earn no points.</p>
@@ -109,7 +109,9 @@
     return p;
   };
   async function request(url,body){
-    const reply=await fetch(url,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Mailbox-UI':'1'},body:JSON.stringify(body)});
+    const headers={'X-Verifier-UI':'1'};
+    if(body!==undefined)Object.assign(headers,{'Content-Type':'application/json','X-Mailbox-UI':'1'});
+    const reply=await fetch(url,body===undefined?{headers}:{method:'POST',headers,body:JSON.stringify(body)});
     const data=await reply.json();if(!reply.ok)throw Error(data.error||`HTTP ${reply.status}`);return data;
   }
   function link(url,label){

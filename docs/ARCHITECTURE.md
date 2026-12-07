@@ -42,7 +42,7 @@ State includes SQLite databases, uploaded spreadsheets, selection/mapping settin
 - **Hosted:** `deployment/railway/verifier_server.py` loads a staged `source/` package and supports persistent state, a health route, and optional owner authentication.
 - **Mailbox helper:** a local process communicates through outbound HTTPS with a hosted instance and uses a private Reacher backend for mailbox checks.
 
-The dashboard is a shared application, not an isolated multi-tenant service. Hosted visitors can share spreadsheet selection and radar scans; browser-specific mailbox credentials do not isolate all application data.
+Each browser session receives its own isolated workspace (`verifier.sqlite3`, uploads, selection/mapping settings, reference CSV, scan checkpoints, independent search index, radar evidence, and mailbox helper pairing) via an `HttpOnly` session cookie. Shared search API credentials in `search_credentials.json` remain server-wide.
 
 ## Integration source
 

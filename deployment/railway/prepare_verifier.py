@@ -8,7 +8,7 @@ STAGE = Path(__file__).resolve().parent / "stage" / "verifier"
 SOURCE_FILES = ("app.py", "source_reader.py", "address_reader.py", "quality_scoring.py", "index.html", "__init__.py",
                 "radar_core.py", "radar_providers.py", "radar_browser.py", "radar_service.py", "radar.js", "radar.css",
                 "requirements-radar.txt", "scan_control.py", "audit_rules.py", "web_pages.py", "independent_search.py", "mailbox_bridge.py", "mailbox_personal.py",
-                "search_settings.py", "settings.html", "settings.js", "ui.css", "ui.js")
+                "search_settings.py", "settings.html", "settings.js", "ui.css", "ui.js", "workspaces.py")
 
 
 def main():

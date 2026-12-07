@@ -10,6 +10,7 @@ import re
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -217,7 +218,10 @@ def apply_reviews(record, reviews, settings):
 def run(app, row_sites=None, website_cache=None, resume=False):
     connection = None
     checkpoint = None
+    stack = ExitStack()
     try:
+        if hasattr(app, "use_workspace"):
+            stack.enter_context(app.use_workspace())
         with app.JOB_LOCK:
             if app.JOB["state"] != "running":
                 app.STOP_EVENT.clear()
@@ -411,6 +415,7 @@ def run(app, row_sites=None, website_cache=None, resume=False):
             connection.close()
         if checkpoint:
             checkpoint.close()
+        stack.close()
 
 
 def save_review(app, payload):

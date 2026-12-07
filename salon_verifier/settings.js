@@ -4,12 +4,13 @@
   let saved = false, busy = false, loadingUsage = false;
   const format = value => typeof value === 'number' ? value.toLocaleString() : 'Not reported';
   async function request(path, body) {
-    const options = {cache:'no-store'};
+    const headers = {'X-Verifier-UI':'1'};
+    const options = {cache:'no-store',headers};
     if(body) {
-      const headers = {'Content-Type':'application/json','X-Settings-UI':'1'};
+      Object.assign(headers,{'Content-Type':'application/json','X-Settings-UI':'1'});
       const password = $('settings-owner-password').value;
       if(password) headers.Authorization = 'Basic ' + btoa(String.fromCharCode(...new TextEncoder().encode('owner:' + password)));
-      Object.assign(options,{method:'POST',headers,body:JSON.stringify(body)});
+      Object.assign(options,{method:'POST',body:JSON.stringify(body)});
     }
     const response = await fetch(path,options);
     const data = await response.json();

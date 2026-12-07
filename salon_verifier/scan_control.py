@@ -1,6 +1,7 @@
 """Durable checkpoints and cooperative stop/resume for website and email work."""
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import time
@@ -81,7 +82,7 @@ class Checkpoint:
                     key = next(remaining, None)
                     if key is None:
                         break
-                    active[pool.submit(worker, key)] = key
+                    active[pool.submit(contextvars.copy_context().run, worker, key)] = key
             fill()
             while active:
                 done, _ = wait(active, return_when=FIRST_COMPLETED)
