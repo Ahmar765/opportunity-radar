@@ -35,7 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 try:
-    from .address_reader import addresses
+    from .address_reader import address_records, addresses, is_us_state, postal_codes
     from .source_reader import original_csv_headers, read_table, workbook_sheets
     from . import quality_scoring
     from . import radar_service
@@ -43,7 +43,7 @@ try:
     from . import search_settings
     from . import workspaces
 except ImportError:
-    from address_reader import addresses
+    from address_reader import address_records, addresses, is_us_state, postal_codes
     from source_reader import original_csv_headers, read_table, workbook_sheets
     import quality_scoring
     import radar_service
@@ -160,8 +160,9 @@ ALIASES = {
     "ownerlinkedin": "linkedinowner", "painareas": "painareas", "comments": "painareas",
     "companyaddress": "companyaddress", "industry": "industry", "city": "city",
     "businessaddress": "companyaddress", "streetaddress": "companyaddress", "address": "companyaddress",
+    "street": "companyaddress", "mailingaddress": "companyaddress", "physicaladdress": "companyaddress", "locationaddress": "companyaddress",
     "state": "state", "companycountry": "companycountry", "country": "companycountry",
-    "zipcode": "zipcode", "postalcode": "zipcode", "zip": "zipcode",
+    "zipcode": "zipcode", "postalcode": "zipcode", "zip": "zipcode", "postal": "zipcode", "postcode": "zipcode", "zippostalcode": "zipcode",
     "email": "companyemail", "phone": "companyphone", "zipcodes": "zipcode",
     "companylinkedin": "linkedincompany", "linkedincompany": "linkedincompany", "linkedinowner": "linkedinowner",
 }
@@ -404,8 +405,10 @@ def format_result(field: str, value: str, row: dict) -> tuple[str, str]:
                 return "conflict", "Does not match the company email domain"
             return "consistent", "Matches the company email domain"
         return "format_valid", "Domain syntax is valid"
-    if kind == "zipcode" and row_value(row, "companycountry").strip().upper() in ("USA", "UNITED STATES", "US"):
-        return ("format_valid", "US ZIP syntax is valid") if ZIP_RE.fullmatch(value) else ("invalid", "Invalid US ZIP syntax")
+    if kind == "zipcode":
+        country = row_value(row, "companycountry").strip().upper()
+        if country in ("USA", "UNITED STATES", "US") or (missing(country) and is_us_state(row_value(row, "state"))):
+            return ("format_valid", "US ZIP syntax is valid") if ZIP_RE.fullmatch(value) else ("invalid", "Invalid US ZIP syntax")
     if kind == "internal":
         return "internal_unverified", "Unmapped or internal field; no public source rule is assigned"
     return "present", "Value is present; no independent confirmation yet"
@@ -729,6 +732,22 @@ def structured_location_matches(row: dict, data: dict, site: dict) -> bool:
     return bool(city and locality == city)
 
 
+_ADDRESS_ABBREV = {
+    "street": "st", "avenue": "ave", "road": "rd", "boulevard": "blvd",
+    "drive": "dr", "lane": "ln", "court": "ct", "circle": "cir",
+    "parkway": "pkwy", "place": "pl", "terrace": "ter", "highway": "hwy",
+    "trail": "trl", "floor": "fl", "building": "bldg", "plaza": "plz",
+    "square": "sq", "center": "ctr",
+    "suite": "ste", "apartment": "apt", "north": "n", "south": "s",
+    "east": "e", "west": "w", "northeast": "ne", "northwest": "nw",
+    "southeast": "se", "southwest": "sw",
+}
+
+
+def _address_tokens(value: str) -> list[str]:
+    return [_ADDRESS_ABBREV.get(word, word) for word in re.findall(r"[a-z0-9]+", value.casefold())]
+
+
 def same_website_value(kind: str, supplied: str, observed: str) -> bool:
     if kind.endswith("email"):
         return supplied.strip().casefold() == observed.strip().casefold()
@@ -768,15 +787,7 @@ def same_website_value(kind: str, supplied: str, observed: str) -> bool:
     if kind == "zipcode" and all(re.fullmatch(r"\d{5}(?:-\d{4})?", value.strip()) for value in (supplied, observed)):
         return supplied.strip()[:5] == observed.strip()[:5]
     if kind == "companyaddress":
-        abbreviations = {"street": "st", "avenue": "ave", "road": "rd", "boulevard": "blvd",
-                         "drive": "dr", "lane": "ln", "court": "ct", "circle": "cir",
-                         "parkway": "pkwy", "place": "pl", "terrace": "ter", "highway": "hwy",
-                         "suite": "ste", "apartment": "apt", "north": "n", "south": "s",
-                         "east": "e", "west": "w", "northeast": "ne", "northwest": "nw",
-                         "southeast": "se", "southwest": "sw"}
-        def address(value):
-            return [abbreviations.get(word, word) for word in re.findall(r"[a-z0-9]+", value.casefold())]
-        left, right = address(supplied), address(observed)
+        left, right = _address_tokens(supplied), _address_tokens(observed)
         shorter, longer = sorted((left, right), key=len)
         return left == right or (len(shorter) >= 3 and shorter == longer[:len(shorter)])
     return norm(supplied) == norm(observed)
@@ -804,6 +815,8 @@ def website_fills(row: dict, site: dict) -> dict[str, tuple[str, str]]:
             parsed = urllib.parse.urlsplit(value)
             if not parsed.hostname or not is_linkedin(value):
                 return
+        if kind == "zipcode" and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 -]{2,11}", value):
+            return
         choices.setdefault(kind, []).append((priority, value, url))
 
     brand = norm(re.split(r"\s+[—–-]\s+", row_value(row, "companyname"), maxsplit=1)[0])
@@ -850,10 +863,20 @@ def website_fills(row: dict, site: dict) -> dict[str, tuple[str, str]]:
             if isinstance(data.get("address"), str):
                 for address_value in addresses(data["address"], city=row_value(row, "city")):
                     offer("companyaddress", address_value, record["url"], 0)
+                for rec in address_records(data["address"], city=row_value(row, "city"), state=row_value(row, "state")):
+                    if rec["zipcode"]:
+                        offer("zipcode", rec["zipcode"], record["url"], 0)
+                    if rec["state"]:
+                        offer("state", rec["state"], record["url"], 0)
+                    if rec["city"]:
+                        offer("city", rec["city"], record["url"], 0)
             for kind, key in (("companyaddress", "streetAddress"), ("city", "addressLocality"),
                               ("state", "addressRegion"), ("zipcode", "postalCode"),
                               ("companycountry", "addressCountry")):
                 offer(kind, address.get(key), record["url"], 0)
+            if not address.get("postalCode") and isinstance(address.get("streetAddress"), str):
+                for found_zip in postal_codes(address["streetAddress"], city=row_value(row, "city"), state=row_value(row, "state")):
+                    offer("zipcode", found_zip, record["url"], 0)
         for link in data.get("sameAs", []) if isinstance(data.get("sameAs"), list) else [data.get("sameAs")]:
             if isinstance(link, str) and "/company/" in link.casefold():
                 offer("linkedincompany", link, record["url"], 0)
@@ -903,6 +926,36 @@ def website_fills(row: dict, site: dict) -> dict[str, tuple[str, str]]:
                     continue
                 priority = 0 if matched_city else 1
                 offer("companyaddress", address_value, page["url"], priority)
+
+    if not choices.get("zipcode"):
+        row_address = row_value(row, "companyaddress")
+        row_state = row_value(row, "state")
+        for page in site.get("pages", []):
+            page_links = [link for link in site.get("links", []) if link.get("page") == page["url"]]
+            records = address_records(page["text"], page_links, city, row_state)
+            page_zips = False
+            for rec in records:
+                if not rec["zipcode"]:
+                    continue
+                matched_city = bool(city_pattern and re.search(city_pattern, rec["address"], re.I))
+                if strict_location and not site.get("location_page") and not matched_city:
+                    continue
+                if (strict_location and not site.get("location_page") and norm(hint) != norm(city)
+                        and not mentions_location(rec["address"], hint)):
+                    continue
+                street_match = bool(row_address and not missing(row_address) and same_website_value("companyaddress", row_address, rec["street"]))
+                priority = 0 if (street_match and (matched_city or not city)) else (1 if matched_city else 2)
+                offer("zipcode", rec["zipcode"], page["url"], priority)
+                if rec["state"] and not choices.get("state"):
+                    offer("state", rec["state"], page["url"], priority)
+                page_zips = True
+            if not page_zips:
+                if strict_location and not site.get("location_page") and not (city and mentions_location(page["text"], city)):
+                    continue
+                if strict_location and not site.get("location_page") and norm(hint) != norm(city) and not mentions_location(page["text"], hint):
+                    continue
+                for found_zip in postal_codes(page["text"], page_links, city, row_state):
+                    offer("zipcode", found_zip, page["url"], 2)
 
     fills = {}
     for kind, candidates in choices.items():
@@ -958,6 +1011,8 @@ def structured_evidence(field: str, value: str, row: dict, site: dict) -> tuple[
             same = difflib.SequenceMatcher(None, brand, norm(observed)).ratio() >= 0.70
         elif kind == "industry":
             same = "salon" in value.casefold() and "salon" in observed.casefold() and "supplier" not in value.casefold()
+        elif kind in ("companyaddress", "zipcode", "state", "companycountry", "city"):
+            same = same_website_value(kind, value, observed)
         else:
             same = norm(value) == norm(observed)
         if same:
@@ -1011,6 +1066,60 @@ def evidence_for(field: str, value: str, row: dict, site: dict) -> tuple[str, st
                 candidate = re.sub(r"\D", "", phone)
                 if candidate[-10:] == digits[-10:]:
                     return "public_mention", "Phone number appears on a company website page", page["url"]
+        return None
+    if kind == "companyaddress":
+        city_val = row_value(row, "city")
+        state_val = row_value(row, "state")
+        strict_loc = requires_location_match(row, site) and not site.get("location_page")
+        hint_val = location_hint(row)
+        value_tokens = _address_tokens(value)
+        for page in pages:
+            page_links = [link for link in links if link.get("page") == page["url"]]
+            for rec in address_records(page["text"], page_links, city_val, state_val):
+                if strict_loc and city_val and not mentions_location(rec["address"], city_val):
+                    continue
+                if strict_loc and norm(hint_val) != norm(city_val) and not mentions_location(rec["address"], hint_val):
+                    continue
+                if same_website_value("companyaddress", value, rec["address"]) or same_website_value("companyaddress", value, rec["street"]):
+                    return "public_mention", "Address matches a company website page or map link", page["url"]
+            if len(value_tokens) >= 3:
+                if strict_loc and not mentions_location(page["text"], hint_val):
+                    continue
+                page_tokens = _address_tokens(page["text"])
+                span = len(value_tokens)
+                if any(page_tokens[i:i + span] == value_tokens for i in range(len(page_tokens) - span + 1)):
+                    return "public_mention", "Address appears on a company website page", page["url"]
+        return None
+    if kind == "zipcode":
+        city_val = row_value(row, "city")
+        state_val = row_value(row, "state")
+        strict_loc = requires_location_match(row, site) and not site.get("location_page")
+        hint_val = location_hint(row)
+        clean_zip = value.strip()
+        for page in pages:
+            page_links = [link for link in links if link.get("page") == page["url"]]
+            for rec in address_records(page["text"], page_links, city_val, state_val):
+                if not rec["zipcode"]:
+                    continue
+                if strict_loc and city_val and not mentions_location(rec["address"], city_val):
+                    continue
+                if strict_loc and norm(hint_val) != norm(city_val) and not mentions_location(rec["address"], hint_val):
+                    continue
+                if same_website_value("zipcode", clean_zip, rec["zipcode"]):
+                    return "public_mention", "ZIP/postal code appears with a business address on the website", page["url"]
+            if not (strict_loc and not mentions_location(page["text"], hint_val)):
+                for found_zip in postal_codes(page["text"], page_links, city_val, state_val):
+                    if same_website_value("zipcode", clean_zip, found_zip):
+                        return "public_mention", "ZIP/postal code appears with a business address on the website", page["url"]
+                stripped = re.sub(r"(?<!\d)(?:\+?1[\s().-]*)?\(?\d{3}\)?[\s().-]*\d{3}[\s().-]*\d{4}(?!\d)", " ", page["text"])
+                if re.fullmatch(r"\d{5}(?:-\d{4})?", clean_zip):
+                    pattern = r"(?<!\d)" + re.escape(clean_zip[:5]) + r"(?:-\d{4})?(?!\d)"
+                elif len(norm(clean_zip)) >= 5:
+                    pattern = r"\b" + re.escape(clean_zip) + r"\b"
+                else:
+                    pattern = ""
+                if pattern and (not city_val or mentions_location(stripped, city_val)) and re.search(pattern, stripped, re.I):
+                    return "public_mention", "ZIP/postal code appears on a company website page", page["url"]
         return None
     needle = norm(value)
     if kind == "companyname":
@@ -1127,6 +1236,8 @@ def verify_row(row_id: int, row: dict, refs: dict, website: dict | None):
                 same = value.strip().casefold() == reference_value.casefold()
             elif kind in ("ownerphone", "companyphone"):
                 same = re.sub(r"\D", "", value) == re.sub(r"\D", "", reference_value)
+            elif kind in ("companyaddress", "zipcode", "state", "companycountry", "city"):
+                same = same_website_value(kind, value, reference_value)
             else:
                 same = norm(value) == norm(reference_value)
             status = "reference_match" if same else "reference_conflict"
@@ -1136,8 +1247,9 @@ def verify_row(row_id: int, row: dict, refs: dict, website: dict | None):
             public_result = evidence_for(field, value, row, website)
             if public_result:
                 status, reason, evidence = public_result
-            elif kind == "companyphone" and requires_location_match(row, website) and kind not in fills:
-                status, reason = "needs_review", "No location-specific phone confirmed; a website-wide number was not applied"
+            elif kind in ("companyphone", "companyaddress", "zipcode") and requires_location_match(row, website) and kind not in fills:
+                label = {"companyphone": "phone", "companyaddress": "address", "zipcode": "ZIP/postal code"}[kind]
+                status, reason = "needs_review", f"No location-specific {label} confirmed; a website-wide value was not applied"
         results.append((row_id, field, value, status, reason, evidence, ""))
     return results
 

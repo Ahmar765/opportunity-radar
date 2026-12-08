@@ -65,6 +65,95 @@ class AddressTests(unittest.TestCase):
                           "10 Main St Boston MA 02110 | 10 Main St Cambridge MA 02139"}], "links": []}
         self.assertNotIn("companyaddress", app.website_fills({}, site))
 
+    def test_plain_text_and_map_links_verify_correct_and_fill_address_and_zip(self):
+        site = {
+            "pages": [{"url": "https://sample.example/contact",
+                       "text": "Visit us at 4339 East Indian School Road, Phoenix, Arizona 85018"}],
+            "links": [], "contact_links": [], "structured": [], "error": "",
+        }
+        matching_row = {
+            "Company Name": "Sample Salon", "Company Address": "4339 E Indian School Rd",
+            "City": "Phoenix", "State": "AZ", "ZIP Code": "85018-1234",
+        }
+        with patch.object(app, "FIELDS", list(matching_row)):
+            checks = {c[1]: c for c in app.verify_row(1, matching_row, {}, site)}
+        self.assertEqual(checks["Company Address"][3], "public_mention")
+        self.assertEqual(checks["ZIP Code"][3], "public_mention")
+        self.assertEqual(checks["ZIP Code"][5], "https://sample.example/contact")
+
+        wrong_row = {
+            "Company Name": "Sample Salon", "Company Address": "4345 E Indian School Rd",
+            "City": "Phoenix", "State": "AZ", "ZIP Code": "85019",
+        }
+        with patch.object(app, "FIELDS", list(wrong_row)):
+            checks = {c[1]: c for c in app.verify_row(1, wrong_row, {}, site)}
+        self.assertEqual(checks["Company Address"][3], "website_corrected")
+        self.assertEqual(checks["Company Address"][6], "4339 East Indian School Road")
+        self.assertEqual(checks["ZIP Code"][3], "website_corrected")
+        self.assertEqual(checks["ZIP Code"][6], "85018")
+
+        blank_row = {"Company Name": "Sample Salon", "Company Address": "", "City": "Phoenix", "State": "AZ", "ZIP Code": ""}
+        with patch.object(app, "FIELDS", list(blank_row)):
+            checks = {c[1]: c for c in app.verify_row(1, blank_row, {}, site)}
+        self.assertEqual(checks["Company Address"][2:4], ("4339 East Indian School Road", "website_filled"))
+        self.assertEqual(checks["ZIP Code"][2:4], ("85018", "website_filled"))
+
+    def test_map_link_verifies_and_fills_zip_and_address_without_page_text(self):
+        site = {
+            "pages": [{"url": "https://sample.example/", "text": "Book your visit today"}],
+            "links": [{"url": "https://www.google.com/maps?q=10+Main+St,+Boston,+MA+02110",
+                       "label": "Directions", "page": "https://sample.example/"}],
+            "contact_links": [], "structured": [], "error": "",
+        }
+        row = {"Company Name": "Sample Salon", "Company Address": "10 Main Street",
+               "City": "Boston", "State": "MA", "ZIP Code": "02110"}
+        with patch.object(app, "FIELDS", list(row)):
+            checks = {c[1]: c for c in app.verify_row(1, row, {}, site)}
+        self.assertEqual(checks["Company Address"][3], "public_mention")
+        self.assertEqual(checks["ZIP Code"][3], "public_mention")
+
+    def test_us_zip_validated_from_state_and_phones_do_not_false_match_zip(self):
+        self.assertEqual(app.format_result("ZIP Code", "2110", {"State": "Massachusetts"})[0], "invalid")
+        self.assertEqual(app.format_result("ZIP Code", "02110", {"State": "Massachusetts"})[0], "format_valid")
+        site = {
+            "pages": [{"url": "https://sample.example/", "text": "Call us at (555) 021-1000 in Boston"}],
+            "links": [], "contact_links": [], "structured": [], "error": "",
+        }
+        row = {"Company Name": "Sample Salon", "City": "Boston", "State": "MA", "ZIP Code": "02110"}
+        with patch.object(app, "FIELDS", list(row)):
+            checks = {c[1]: c for c in app.verify_row(1, row, {}, site)}
+        self.assertEqual(checks["ZIP Code"][3], "format_valid")
+
+    def test_structured_abbreviated_address_and_zip_plus_4_are_structured_match(self):
+        site = {
+            "pages": [{"url": "https://sample.example/", "text": "Sample Salon"}],
+            "links": [], "contact_links": [], "error": "",
+            "structured": [{"url": "https://sample.example/", "data": {
+                "@type": "HairSalon", "name": "Sample Salon",
+                "address": {"streetAddress": "10 Main Street", "addressLocality": "Boston",
+                            "addressRegion": "MA", "postalCode": "02110"}}}],
+        }
+        row = {"Company Name": "Sample Salon", "Company Address": "10 Main St.",
+               "City": "Boston", "State": "Massachusetts", "ZIP Code": "02110-1234"}
+        with patch.object(app, "FIELDS", list(row)):
+            checks = {c[1]: c for c in app.verify_row(1, row, {}, site)}
+        self.assertEqual(checks["Company Address"][3], "structured_match")
+        self.assertEqual(checks["State"][3], "structured_match")
+        self.assertEqual(checks["ZIP Code"][3], "structured_match")
+
+    def test_multi_location_page_does_not_leak_other_branch_zip(self):
+        site = {
+            "pages": [{"url": "https://sample.example/", "text": "Sample Salon 10 Main St Boston MA 02110"}],
+            "links": [], "contact_links": [], "structured": [], "error": "",
+        }
+        row = {"Company Name": "Sample Salon — Denver", "Company Address": "99 Peak Blvd",
+               "City": "Denver", "State": "CO", "ZIP Code": "80202"}
+        with patch.object(app, "FIELDS", list(row)):
+            checks = {c[1]: c for c in app.verify_row(1, row, {}, site)}
+        self.assertEqual(checks["Company Address"][3], "needs_review")
+        self.assertEqual(checks["ZIP Code"][3], "needs_review")
+        self.assertEqual(checks["ZIP Code"][6], "")
+
 
 if __name__ == "__main__":
     unittest.main()
